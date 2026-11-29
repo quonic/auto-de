@@ -154,6 +154,7 @@ after_dispatch :: proc() {
 		}
 	}
 	control_flush_all()
+	pipe_writers_sweep()
 	reap_children()
 	nested_tick()
 }

@@ -204,6 +204,9 @@ Pipe_Writer :: struct {
 	timer: Watch,
 	data:  []u8, // owned copy
 	off:   int,
+	// Finished: fds closed and off the loop, freed in pipe_writers_sweep. The
+	// free waits because the same epoll batch may still hold an event for it.
+	done:  bool,
 }
 
 pipe_writers: [dynamic]^Pipe_Writer
@@ -237,7 +240,7 @@ pipe_write_async :: proc(fd: linux.Fd, data: []u8) {
 			fd = tfd,
 			data = pw,
 			callback = proc(w: ^Watch, events: linux.EPoll_Event_Set) {
-				pipe_writer_free((^Pipe_Writer)(w.data), true)
+				pipe_writer_finish((^Pipe_Writer)(w.data))
 			},
 		}
 		if !loop_add(&srv.loop, &pw.timer, {.IN}) {
@@ -263,33 +266,52 @@ pipe_writer_step :: proc(pw: ^Pipe_Writer) -> bool {
 
 on_pipe_writable :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 	pw := (^Pipe_Writer)(w.data)
+	if pw.done {
+		return
+	}
 	if .ERR in events || .HUP in events || pipe_writer_step(pw) {
-		pipe_writer_free(pw, true)
+		pipe_writer_finish(pw)
 	}
 }
 
-pipe_writer_free :: proc(pw: ^Pipe_Writer, registered: bool) {
-	if registered {
-		loop_remove(&srv.loop, &pw.pipe)
-		for x, i in pipe_writers {
-			if x == pw {
-				unordered_remove(&pipe_writers, i)
-				break
-			}
-		}
+// Stop a registered writer: off the loop, fds closed. Memory is freed later.
+pipe_writer_finish :: proc(pw: ^Pipe_Writer) {
+	if pw.done {
+		return
 	}
+	pw.done = true
+	loop_remove(&srv.loop, &pw.pipe)
 	linux.close(pw.pipe.fd)
 	if pw.timer.fd >= 0 {
 		loop_remove(&srv.loop, &pw.timer)
 		linux.close(pw.timer.fd)
 	}
+}
+
+// Free a writer. registered = false: it was never added to the loop or the list.
+pipe_writer_free :: proc(pw: ^Pipe_Writer, registered: bool) {
+	if registered {
+		pipe_writer_finish(pw)
+	} else {
+		linux.close(pw.pipe.fd)
+	}
 	delete(pw.data)
 	free(pw)
 }
 
+// Free finished writers. Runs after every dispatch, outside epoll callbacks.
+pipe_writers_sweep :: proc() {
+	for i := len(pipe_writers) - 1; i >= 0; i -= 1 {
+		if pw := pipe_writers[i]; pw.done {
+			unordered_remove(&pipe_writers, i)
+			pipe_writer_free(pw, true)
+		}
+	}
+}
+
 pipe_writers_shutdown :: proc() {
-	for len(pipe_writers) > 0 {
-		pipe_writer_free(pipe_writers[len(pipe_writers) - 1], true)
+	for pw in pipe_writers {
+		pipe_writer_free(pw, true)
 	}
 	delete(pipe_writers)
 	pipe_writers = nil
