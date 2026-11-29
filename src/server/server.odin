@@ -26,6 +26,7 @@ Global :: struct {
 	iface:   ^wl.Interface,
 	version: u32,
 	bind:    proc(client: ^Client, obj: ^wl.Object),
+	visible: proc(client: ^Client) -> bool, // nil = every client sees it
 }
 
 Client :: struct {
@@ -33,6 +34,7 @@ Client :: struct {
 	watch:      Watch,
 	pid:        i32,
 	want_write: bool,
+	is_xwayland: bool, // our own Xwayland, connected through a socketpair
 }
 
 Server :: struct {
@@ -299,7 +301,13 @@ Ucred :: struct {
 	gid: u32,
 }
 
-client_create :: proc(fd: linux.Fd) -> ^Client {
+// Wrap a connected socket (accepted, or our end of a socketpair) in a client.
+// pid != 0 overrides SO_PEERCRED, which reports our own pid for a socketpair.
+client_create :: proc(fd: linux.Fd, pid: i32 = 0) -> ^Client {
+	flags, _ := linux.fcntl(fd, linux.F_GETFL)
+	if .NONBLOCK not_in flags {
+		linux.fcntl(fd, linux.F_SETFL, flags + {.NONBLOCK})
+	}
 	c := new(Client)
 	c.conn = wl.connection_create(fd, .Server)
 	c.conn.user_data = c
@@ -309,7 +317,7 @@ client_create :: proc(fd: linux.Fd) -> ^Client {
 	cred_len := u32(size_of(Ucred))
 	intrinsics.syscall(linux.SYS_getsockopt, uintptr(fd), uintptr(linux.SOL_SOCKET), uintptr(linux.Socket_Option.PEERCRED),
 		uintptr(&cred), uintptr(&cred_len))
-	c.pid = cred.pid
+	c.pid = pid != 0 ? pid : cred.pid
 	c.watch = Watch{fd = fd, data = c, callback = on_client_event}
 	loop_add(&srv.loop, &c.watch, {.IN})
 	append(&srv.clients, c)
@@ -366,8 +374,16 @@ client_destroy :: proc(c: ^Client) {
 // wl_display / wl_registry
 // ---------------------------------------------------------------------------
 
-add_global :: proc(iface: ^wl.Interface, version: u32, bind: proc(client: ^Client, obj: ^wl.Object)) {
-	append(&srv.globals, Global{name = u32(len(srv.globals) + 1), iface = iface, version = version, bind = bind})
+// visible: optional filter, for a global only one client may see (xwayland_shell_v1).
+add_global :: proc(iface: ^wl.Interface, version: u32, bind: proc(client: ^Client, obj: ^wl.Object),
+	visible: proc(client: ^Client) -> bool = nil) -> u32 {
+	name := u32(len(srv.globals) + 1)
+	append(&srv.globals, Global{name = name, iface = iface, version = version, bind = bind, visible = visible})
+	return name
+}
+
+global_visible :: proc(g: Global, client: ^Client) -> bool {
+	return g.visible == nil || g.visible(client)
 }
 
 register_globals :: proc() {
@@ -392,7 +408,11 @@ display_requests := wl.Wl_Display_Requests {
 	},
 	get_registry = proc(obj: ^wl.Object, registry: ^wl.Object) {
 		registry.handlers = &registry_requests
+		client := client_of(obj)
 		for g in srv.globals {
+			if !global_visible(g, client) {
+				continue
+			}
 			wl.wl_registry_send_global(registry, g.name, g.iface.name, g.version)
 		}
 	},
@@ -401,8 +421,8 @@ display_requests := wl.Wl_Display_Requests {
 registry_requests := wl.Wl_Registry_Requests {
 	bind = proc(obj: ^wl.Object, name: u32, id: ^wl.Object) {
 		for g in srv.globals {
-			if g.name != name {
-				continue
+			if g.name != name || !global_visible(g, client_of(obj)) {
+				continue // hidden globals get the same error as unknown ones
 			}
 			if id.iface != g.iface {
 				wl.post_error(obj, wl.ERROR_INVALID_OBJECT, "global %d is %s, not %s", name, g.iface.name, id.iface.name)

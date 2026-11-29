@@ -83,7 +83,8 @@ Important files in `src/server/`: `server.odin` (globals, clients), `surface.odi
 wl_shm), `xdg.odin` (xdg-shell), `wm.odin` (window management, compositing), `shell.odin`
 (taskbar, Start menu, decorations, element ids), `seat.odin` + `keys.odin` (input),
 `control.odin` (socket, `param_*` helpers, `reply*`), `methods*.odin` (control methods),
-`waits.odin`, `launcher.odin`, `recorder.odin`, `nested.odin`, `dmabuf.odin`.
+`waits.odin`, `launcher.odin` (`spawn`, app and system children), `sockets.odin` (abstract
+sockets, socketpairs, X display locks), `recorder.odin`, `nested.odin`, `dmabuf.odin`.
 
 ## Common changes
 
