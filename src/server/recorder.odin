@@ -197,7 +197,7 @@ start_y4m :: proc() -> bool {
 		return false
 	}
 	header := fmt.tprintf("YUV4MPEG2 W%d H%d F%d:1 Ip A1:1 C444\n", rec.area.w, rec.area.h, rec.fps)
-	write_all_blocking(fd, transmute([]u8)header)
+	write_all_file(fd, transmute([]u8)header)
 	rec.out = Watch{fd = fd}
 	return true
 }
@@ -252,7 +252,7 @@ on_record_tick :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 			up[i] = u8(clamp(128 - 0.148 * r - 0.291 * g + 0.439 * b, 0, 255))
 			vp[i] = u8(clamp(128 + 0.439 * r - 0.368 * g - 0.071 * b, 0, 255))
 		}
-		write_all_blocking(rec.out.fd, out)
+		write_all_file(rec.out.fd, out)
 	case .None:
 	}
 	rec.frames += 1

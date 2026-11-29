@@ -2,15 +2,25 @@ package server
 
 // wl_data_device_manager: clipboard (selection) between clients and the
 // automation API. Drag-and-drop is not supported: start_drag cancels the source.
+// Every transfer out of a source goes through data_source_send. Automation-owned
+// data is written by a non-blocking pipe writer on the loop, so a client that does
+// not read the pipe cannot stall the compositor.
 
 import "core:strings"
 import "core:sys/linux"
 import wl "autode:wl"
 
+Data_Source_Kind :: enum {
+	Wayland,    // a wl_data_source of a client
+	Automation, // set by clipboard_set
+	X11,        // reserved for the Xwayland clipboard bridge (not implemented)
+}
+
 Data_Source :: struct {
-	obj:   ^wl.Object, // nil for the automation-owned source
+	kind:  Data_Source_Kind,
+	obj:   ^wl.Object, // .Wayland only; nil once the client destroys it
 	mimes: [dynamic]string,
-	text:  string, // content of the automation-owned source
+	text:  string, // .Automation: the clipboard content
 }
 
 Selection :: struct {
@@ -30,6 +40,7 @@ bind_data_device_manager :: proc(client: ^Client, obj: ^wl.Object) {
 data_device_manager_requests := wl.Wl_Data_Device_Manager_Requests {
 	create_data_source = proc(obj: ^wl.Object, id: ^wl.Object) {
 		src := new(Data_Source)
+		src.kind = .Wayland
 		src.obj = id
 		id.data = src
 		id.handlers = &data_source_requests
@@ -96,10 +107,13 @@ set_selection :: proc(src: ^Data_Source) {
 	}
 	selection.source = src
 	if old != nil {
-		if old.obj != nil {
-			wl.wl_data_source_send_cancelled(old.obj)
-		} else {
-			data_source_free(old) // automation-owned
+		switch old.kind {
+		case .Wayland:
+			if old.obj != nil {
+				wl.wl_data_source_send_cancelled(old.obj)
+			}
+		case .Automation, .X11:
+			data_source_free(old) // owned by the compositor
 		}
 	}
 	selection_broadcast()
@@ -157,29 +171,150 @@ data_offer_requests := wl.Wl_Data_Offer_Requests {
 			linux.close(fd)
 			return
 		}
-		if src.obj != nil {
-			wl.wl_data_source_send_send(src.obj, mime_type, fd)
-		} else {
-			write_all_blocking(fd, transmute([]u8)src.text)
-		}
-		linux.close(fd)
+		data_source_send(src, mime_type, fd)
 	},
 	destroy = proc(obj: ^wl.Object) {},
 	finish = proc(obj: ^wl.Object) {},
 	set_actions = proc(obj: ^wl.Object, dnd_actions: u32, preferred_action: u32) {},
 }
 
-// Small payloads only (clipboard text); the pipe is switched to blocking.
-write_all_blocking :: proc(fd: linux.Fd, data: []u8) {
-	flags, _ := linux.fcntl(fd, linux.F_GETFL)
-	linux.fcntl(fd, linux.F_SETFL, flags - {.NONBLOCK})
-	rest := data
-	for len(rest) > 0 {
-		n, err := linux.write(fd, rest)
-		if err == .EINTR { continue }
-		if err != .NONE { return }
-		rest = rest[n:]
+// Ask a source to write its data for mime into fd. Takes ownership of fd.
+data_source_send :: proc(src: ^Data_Source, mime: string, fd: linux.Fd) {
+	switch src.kind {
+	case .Wayland:
+		if src.obj != nil {
+			wl.wl_data_source_send_send(src.obj, mime, fd)
+		}
+		linux.close(fd) // the client got its own copy
+	case .Automation:
+		pipe_write_async(fd, transmute([]u8)src.text)
+	case .X11:
+		linux.close(fd)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Non-blocking pipe writer: one job per transfer, all on the epoll loop.
+// ---------------------------------------------------------------------------
+
+PIPE_WRITE_TIMEOUT_SEC :: 5
+
+Pipe_Writer :: struct {
+	pipe:  Watch,
+	timer: Watch,
+	data:  []u8, // owned copy
+	off:   int,
+	// Finished: fds closed and off the loop, freed in pipe_writers_sweep. The
+	// free waits because the same epoll batch may still hold an event for it.
+	done:  bool,
+}
+
+pipe_writers: [dynamic]^Pipe_Writer
+
+// Write data into fd without blocking the loop. Takes ownership of fd and copies
+// data. The fd is closed when everything is written, on error (the reader closed
+// it) or after PIPE_WRITE_TIMEOUT_SEC.
+pipe_write_async :: proc(fd: linux.Fd, data: []u8) {
+	flags, _ := linux.fcntl(fd, linux.F_GETFL)
+	linux.fcntl(fd, linux.F_SETFL, flags + {.NONBLOCK})
+	pw := new(Pipe_Writer)
+	pw.data = make([]u8, len(data))
+	copy(pw.data, data)
+	pw.pipe = Watch{fd = fd, data = pw, callback = on_pipe_writable}
+	pw.timer.fd = -1
+	if pipe_writer_step(pw) {
+		pipe_writer_free(pw, false)
+		return
+	}
+	if !loop_add(&srv.loop, &pw.pipe, {.OUT}) {
+		// epoll refuses regular files; they never block, so finish in place.
+		for !pipe_writer_step(pw) {}
+		pipe_writer_free(pw, false)
+		return
+	}
+	tfd, terr := linux.timerfd_create(.MONOTONIC, {.CLOEXEC, .NONBLOCK})
+	if terr == .NONE {
+		spec := linux.ITimer_Spec{value = {time_sec = PIPE_WRITE_TIMEOUT_SEC}}
+		linux.timerfd_settime(tfd, {}, &spec, nil)
+		pw.timer = Watch {
+			fd = tfd,
+			data = pw,
+			callback = proc(w: ^Watch, events: linux.EPoll_Event_Set) {
+				pipe_writer_finish((^Pipe_Writer)(w.data))
+			},
+		}
+		if !loop_add(&srv.loop, &pw.timer, {.IN}) {
+			linux.close(tfd)
+			pw.timer.fd = -1
+		}
+	}
+	append(&pipe_writers, pw)
+}
+
+// Write as much as the pipe takes. Returns true when the job is over (all
+// written, or an error such as EPIPE).
+pipe_writer_step :: proc(pw: ^Pipe_Writer) -> bool {
+	for pw.off < len(pw.data) {
+		n, err := linux.write(pw.pipe.fd, pw.data[pw.off:])
+		if err == .EINTR { continue }
+		if err == .EAGAIN { return false }
+		if err != .NONE || n <= 0 { return true }
+		pw.off += n
+	}
+	return true
+}
+
+on_pipe_writable :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
+	pw := (^Pipe_Writer)(w.data)
+	if pw.done {
+		return
+	}
+	if .ERR in events || .HUP in events || pipe_writer_step(pw) {
+		pipe_writer_finish(pw)
+	}
+}
+
+// Stop a registered writer: off the loop, fds closed. Memory is freed later.
+pipe_writer_finish :: proc(pw: ^Pipe_Writer) {
+	if pw.done {
+		return
+	}
+	pw.done = true
+	loop_remove(&srv.loop, &pw.pipe)
+	linux.close(pw.pipe.fd)
+	if pw.timer.fd >= 0 {
+		loop_remove(&srv.loop, &pw.timer)
+		linux.close(pw.timer.fd)
+	}
+}
+
+// Free a writer. registered = false: it was never added to the loop or the list.
+pipe_writer_free :: proc(pw: ^Pipe_Writer, registered: bool) {
+	if registered {
+		pipe_writer_finish(pw)
+	} else {
+		linux.close(pw.pipe.fd)
+	}
+	delete(pw.data)
+	free(pw)
+}
+
+// Free finished writers. Runs after every dispatch, outside epoll callbacks.
+pipe_writers_sweep :: proc() {
+	for i := len(pipe_writers) - 1; i >= 0; i -= 1 {
+		if pw := pipe_writers[i]; pw.done {
+			unordered_remove(&pipe_writers, i)
+			pipe_writer_free(pw, true)
+		}
+	}
+}
+
+pipe_writers_shutdown :: proc() {
+	for pw in pipe_writers {
+		pipe_writer_free(pw, true)
+	}
+	delete(pipe_writers)
+	pipe_writers = nil
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +323,7 @@ write_all_blocking :: proc(fd: linux.Fd, data: []u8) {
 
 clipboard_set_text :: proc(text: string) {
 	src := new(Data_Source)
+	src.kind = .Automation
 	src.text = strings.clone(text)
 	for m in TEXT_MIMES {
 		append(&src.mimes, strings.clone(m))
@@ -212,7 +348,8 @@ clipboard_get_async :: proc(req: ^Request) {
 		reply_raw(req, `{"text":null,"mime":null}`)
 		return
 	}
-	if src.obj == nil {
+	if src.kind == .Automation {
+		// Our own data: no pipe round trip needed.
 		reply(req, struct { text: string, mime: string }{src.text, TEXT_MIMES[0]})
 		return
 	}
@@ -234,8 +371,7 @@ clipboard_get_async :: proc(req: ^Request) {
 		reply_error(req, "pipe failed")
 		return
 	}
-	wl.wl_data_source_send_send(src.obj, mime, fds[1])
-	linux.close(fds[1])
+	data_source_send(src, mime, fds[1])
 
 	j := job_begin(req) // reuse id cloning
 	cr := new(Clipboard_Read)

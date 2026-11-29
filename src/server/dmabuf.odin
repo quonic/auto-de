@@ -74,7 +74,7 @@ dmabuf_init :: proc() -> bool {
 		table[i] = {format = f, modifier = DRM_FORMAT_MOD_LINEAR}
 	}
 	bytes := ([^]u8)(raw_data(table))[:len(table) * size_of(Entry)]
-	write_all_blocking(fd, bytes)
+	write_all_file(fd, bytes)
 	linux.fcntl(fd, linux.F_ADD_SEALS, {.SHRINK, .GROW, .WRITE, .SEAL})
 	dmabuf.table_fd = fd
 	dmabuf.table_size = len(bytes)

@@ -154,6 +154,7 @@ after_dispatch :: proc() {
 		}
 	}
 	control_flush_all()
+	pipe_writers_sweep()
 	reap_children()
 	nested_tick()
 }
@@ -163,6 +164,7 @@ cleanup :: proc() {
 		client_destroy(srv.clients[len(srv.clients) - 1])
 	}
 	record_abort()
+	pipe_writers_shutdown()
 	control_shutdown()
 	if srv.socket_path != "" {
 		linux.unlink(strings.clone_to_cstring(srv.socket_path, context.temp_allocator))
