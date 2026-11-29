@@ -1,0 +1,784 @@
+// Minimal X11 client for Auto DE's Xwayland tests. The X counterpart of
+// tests/test_client: one window with a deterministic test pattern, and every
+// input and window event printed to stdout, one per line, flushed at once.
+//
+//   x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]
+//              [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]
+//              [--override-redirect X,Y]
+//              [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
+//   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
+//   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
+//   --no-decorations:    _MOTIF_WM_HINTS without decorations
+//   --motion:            also print pointer motion
+//   --override-redirect: after the main window maps, open a 120x80 override-redirect
+//                        popup at root position X,Y (events printed with a "popup_" prefix)
+//   --set-clipboard:     own CLIPBOARD with TEXT (TARGETS, UTF8_STRING, STRING, TEXT; INCR
+//                        when TEXT does not fit in one request)
+//   --set-clipboard-file: the same with the contents of PATH (argv caps one argument at
+//                        128 KiB; INCR needs more than 256 KiB)
+//   --get-clipboard:     convert CLIPBOARD to UTF8_STRING once and print
+//                        "clipboard: <text>" (newline as \n, backslash as \\), or
+//                        "clipboard: <none>" without an owner
+//
+// Key lines print the evdev code first (X keycode - 8), so tests can share
+// patterns such as 'key 30 pressed' with test_client.
+package x11_client
+
+import "base:intrinsics"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:sys/linux"
+import x11 "autode:x11"
+
+Atom_Id :: enum {
+	WM_PROTOCOLS,
+	WM_DELETE_WINDOW,
+	WM_TAKE_FOCUS,
+	_NET_WM_NAME,
+	_NET_WM_PID,
+	_MOTIF_WM_HINTS,
+	UTF8_STRING,
+	CLIPBOARD,
+	TARGETS,
+	TIMESTAMP,
+	TEXT,
+	INCR,
+	_AUTODE_CLIP,      // where --get-clipboard receives the selection
+	_AUTODE_TIMESTAMP, // zero-length append to get a server timestamp
+}
+
+Clip_State :: enum {
+	Idle,
+	Converting, // ConvertSelection sent, waiting for SelectionNotify
+	Reading,    // GetProperty of the first reply sent
+	Incr,       // INCR transfer: one GetProperty per new chunk
+	Done,
+}
+
+// One outgoing INCR transfer (--set-clipboard), keyed by requestor window and property.
+Incr_Transfer :: struct {
+	requestor: x11.Window,
+	property:  x11.Atom,
+	type:      x11.Atom,
+	data:      []u8, // view into app.clip_utf8 or app.clip_latin1
+	offset:    int,
+}
+
+App :: struct {
+	conn:           ^x11.Connection,
+	screen:         ^x11.Screen,
+	atoms:          [Atom_Id]x11.Atom,
+	depth:          u8,
+	shift:          [3]u32, // red, green, blue bit positions in a pixel
+	win:            x11.Window,
+	gc:             x11.Gcontext,
+	width:          int,
+	height:         int,
+	pos_x:          int,
+	pos_y:          int,
+	has_pos:        bool,
+	min_w:          int,
+	min_h:          int,
+	title:          string,
+	instance:       string,
+	class:          string,
+	take_focus:     bool,
+	no_decorations: bool,
+	motion:         bool,
+	mapped_once:    bool,
+	// --override-redirect
+	popup_wanted:   bool,
+	popup_x:        int,
+	popup_y:        int,
+	popup:          x11.Window,
+	// Clipboard
+	set_clipboard:  bool,
+	get_clipboard:  bool,
+	clip_utf8:      []u8,
+	clip_latin1:    []u8,
+	owner_time:     x11.Timestamp,
+	owning:         bool,
+	transfers:      [dynamic]Incr_Transfer,
+	clip_state:     Clip_State,
+	clip_type:      x11.Atom,
+	clip_buf:       [dynamic]u8,
+	timestamp_done: bool,
+}
+
+app: App
+
+POPUP_W :: 120
+POPUP_H :: 80
+
+emit :: proc(format: string, args: ..any) {
+	fmt.printfln(format, ..args)
+	os.flush(os.stdout)
+}
+
+die :: proc(format: string, args: ..any) -> ! {
+	fmt.eprintf("x11_client: ")
+	fmt.eprintfln(format, ..args)
+	os.exit(1)
+}
+
+atom :: #force_inline proc(id: Atom_Id) -> x11.Atom {
+	return app.atoms[id]
+}
+
+atom_label :: proc(a: x11.Atom) -> string {
+	if name, ok := x11.atom_name(app.conn, a); ok {
+		return name
+	}
+	return fmt.tprintf("%d", a)
+}
+
+// "popup_" for events of the override-redirect popup, "" for the main window.
+prefix :: proc(w: x11.Window) -> string {
+	return w == app.popup && w != 0 ? "popup_" : ""
+}
+
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+
+on_setup :: proc(conn: ^x11.Connection, ok: bool) {
+	if !ok {
+		die("connection refused: %s", conn.error_message)
+	}
+	app.screen = x11.default_screen(conn)
+	if app.screen == nil {
+		die("no screen")
+	}
+	app.depth = app.screen.root_depth
+	bpp: u8
+	for f in conn.setup.formats {
+		if f.depth == app.depth {
+			bpp = f.bits_per_pixel
+		}
+	}
+	if bpp != 32 || conn.setup.image_byte_order != 0 {
+		die("unsupported pixel format (depth %d, %d bpp)", app.depth, bpp)
+	}
+	found := false
+	for d in app.screen.depths {
+		for v in d.visuals {
+			if v.id == app.screen.root_visual {
+				app.shift = {
+					u32(intrinsics.count_trailing_zeros(v.red_mask)),
+					u32(intrinsics.count_trailing_zeros(v.green_mask)),
+					u32(intrinsics.count_trailing_zeros(v.blue_mask)),
+				}
+				found = true
+			}
+		}
+	}
+	if !found {
+		die("root visual not found")
+	}
+	names: [len(Atom_Id)]string
+	for id in Atom_Id {
+		names[int(id)] = fmt.tprintf("%v", id)
+	}
+	x11.intern_atoms(conn, names[:], on_atoms)
+}
+
+on_atoms :: proc(conn: ^x11.Connection, atoms: []x11.Atom, err: ^x11.Error, data: rawptr) {
+	if err != nil {
+		die("intern atoms failed (error %d)", err.code)
+	}
+	for id in Atom_Id {
+		app.atoms[id] = atoms[int(id)]
+	}
+	create_main_window()
+}
+
+create_main_window :: proc() {
+	conn := app.conn
+	root := app.screen.root
+	mask := x11.EVENT_MASK_KEY_PRESS | x11.EVENT_MASK_KEY_RELEASE |
+		x11.EVENT_MASK_BUTTON_PRESS | x11.EVENT_MASK_BUTTON_RELEASE |
+		x11.EVENT_MASK_ENTER_WINDOW | x11.EVENT_MASK_LEAVE_WINDOW |
+		x11.EVENT_MASK_EXPOSURE | x11.EVENT_MASK_STRUCTURE_NOTIFY |
+		x11.EVENT_MASK_FOCUS_CHANGE | x11.EVENT_MASK_PROPERTY_CHANGE
+	if app.motion {
+		mask |= x11.EVENT_MASK_POINTER_MOTION
+	}
+	app.win = x11.generate_id(conn)
+	x11.create_window(conn, app.win, root, i16(app.pos_x), i16(app.pos_y), u16(app.width), u16(app.height),
+		values = x11.value_list({x11.CW_BACK_PIXEL, app.screen.black_pixel}, {x11.CW_EVENT_MASK, mask}))
+
+	utf8 := atom(.UTF8_STRING)
+	x11.change_property_string(conn, x11.PROP_MODE_REPLACE, app.win, x11.ATOM_WM_NAME, x11.ATOM_STRING, latin1(app.title))
+	x11.change_property_string(conn, x11.PROP_MODE_REPLACE, app.win, atom(._NET_WM_NAME), utf8, app.title)
+	class := fmt.tprintf("%s\x00%s\x00", app.instance, app.class)
+	x11.change_property_string(conn, x11.PROP_MODE_REPLACE, app.win, x11.ATOM_WM_CLASS, x11.ATOM_STRING, class)
+	uts: linux.UTS_Name
+	if linux.uname(&uts) == .NONE {
+		host := string(cstring(&uts.nodename[0]))
+		x11.change_property_string(conn, x11.PROP_MODE_REPLACE, app.win, x11.ATOM_WM_CLIENT_MACHINE, x11.ATOM_STRING, host)
+	}
+	pid := [1]u32{u32(linux.getpid())}
+	x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(._NET_WM_PID), x11.ATOM_CARDINAL, pid[:])
+	protocols := make([dynamic]u32, context.temp_allocator)
+	append(&protocols, atom(.WM_DELETE_WINDOW))
+	if app.take_focus {
+		append(&protocols, atom(.WM_TAKE_FOCUS))
+	}
+	x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(.WM_PROTOCOLS), x11.ATOM_ATOM, protocols[:])
+
+	// WM_HINTS: input = True, initial state Normal.
+	hints := [9]u32{x11.WM_HINT_INPUT | x11.WM_HINT_STATE, 1, x11.WM_STATE_NORMAL, 0, 0, 0, 0, 0, 0}
+	x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, x11.ATOM_WM_HINTS, x11.ATOM_WM_HINTS, hints[:])
+
+	// WM_NORMAL_HINTS (18 words): program size, plus position and min size if asked.
+	size_hints: [18]u32
+	size_hints[0] = x11.SIZE_HINT_P_SIZE
+	size_hints[3], size_hints[4] = u32(app.width), u32(app.height)
+	if app.has_pos {
+		size_hints[0] |= x11.SIZE_HINT_US_POSITION | x11.SIZE_HINT_P_POSITION
+		size_hints[1], size_hints[2] = u32(i32(app.pos_x)), u32(i32(app.pos_y))
+	}
+	if app.min_w > 0 || app.min_h > 0 {
+		size_hints[0] |= x11.SIZE_HINT_P_MIN_SIZE
+		size_hints[5], size_hints[6] = u32(app.min_w), u32(app.min_h)
+	}
+	x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, x11.ATOM_WM_NORMAL_HINTS, x11.ATOM_WM_SIZE_HINTS, size_hints[:])
+
+	if app.no_decorations {
+		motif := [5]u32{x11.MOTIF_HINT_DECORATIONS, 0, 0, 0, 0}
+		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(._MOTIF_WM_HINTS), atom(._MOTIF_WM_HINTS), motif[:])
+	}
+
+	app.gc = x11.generate_id(conn)
+	x11.create_gc(conn, app.gc, app.win, x11.value_list({x11.GC_GRAPHICS_EXPOSURES, 0}))
+
+	if app.set_clipboard || app.get_clipboard {
+		// The PropertyNotify of this empty append carries a server timestamp
+		// for SetSelectionOwner / ConvertSelection (ICCCM 2.1: no CurrentTime).
+		x11.change_property(conn, x11.PROP_MODE_APPEND, app.win, atom(._AUTODE_TIMESTAMP), x11.ATOM_STRING, 8, nil)
+	}
+	x11.map_window(conn, app.win)
+}
+
+create_popup :: proc() {
+	conn := app.conn
+	mask := x11.EVENT_MASK_BUTTON_PRESS | x11.EVENT_MASK_BUTTON_RELEASE |
+		x11.EVENT_MASK_ENTER_WINDOW | x11.EVENT_MASK_LEAVE_WINDOW |
+		x11.EVENT_MASK_EXPOSURE | x11.EVENT_MASK_STRUCTURE_NOTIFY
+	app.popup = x11.generate_id(conn)
+	x11.create_window(conn, app.popup, app.screen.root, i16(app.popup_x), i16(app.popup_y), POPUP_W, POPUP_H,
+		values = x11.value_list(
+			{x11.CW_BACK_PIXEL, app.screen.black_pixel},
+			{x11.CW_OVERRIDE_REDIRECT, 1},
+			{x11.CW_EVENT_MASK, mask},
+		))
+	x11.map_window(conn, app.popup)
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+pixel :: proc(rgb: u32) -> u32 {
+	r, g, b := (rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff
+	return r << app.shift[0] | g << app.shift[1] | b << app.shift[2]
+}
+
+// Main window: test_client's pattern (red, green, blue and white quadrants in a
+// 4px black border) crossed by a black "X" from corner to corner, so X windows
+// are easy to tell apart from Wayland ones in a screenshot.
+main_color :: proc(x, y, w, h: int) -> u32 {
+	if x < 4 || y < 4 || x >= w - 4 || y >= h - 4 {
+		return 0x000000
+	}
+	t := x * h / w
+	if abs(y - t) <= 1 || abs(y - (h - 1 - t)) <= 1 {
+		return 0x000000
+	}
+	switch {
+	case x < w / 2 && y < h / 2: return 0xff0000
+	case x >= w / 2 && y < h / 2: return 0x00ff00
+	case x < w / 2: return 0x0000ff
+	}
+	return 0xffffff
+}
+
+// Popup: a yellow "menu" with three items split by black lines, in a 2px black border.
+popup_color :: proc(x, y, w, h: int) -> u32 {
+	if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 {
+		return 0x000000
+	}
+	if y == h / 3 || y == 2 * h / 3 {
+		return 0x000000
+	}
+	return 0xffff00
+}
+
+// PutImage in horizontal bands that each fit in one request.
+draw :: proc(win: x11.Window, w, h: int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	conn := app.conn
+	stride := w * 4
+	rows := max((x11.max_request_bytes(conn) - x11.PUT_IMAGE_HEADER) / stride, 1)
+	buf := make([]u8, stride * min(rows, h), context.temp_allocator)
+	is_popup := win == app.popup
+	for y0 := 0; y0 < h; y0 += rows {
+		n := min(rows, h - y0)
+		for y in 0 ..< n {
+			for x in 0 ..< w {
+				rgb := is_popup ? popup_color(x, y0 + y, w, h) : main_color(x, y0 + y, w, h)
+				p := pixel(rgb)
+				i := y * stride + x * 4
+				buf[i], buf[i + 1], buf[i + 2], buf[i + 3] = u8(p), u8(p >> 8), u8(p >> 16), u8(p >> 24)
+			}
+		}
+		if x11.put_image(conn, win, app.gc, u16(w), u16(n), 0, i16(y0), app.depth, buf[:stride * n]) == 0 {
+			emit("error put_image")
+			return
+		}
+	}
+	emit("%sdrawn %d %d", prefix(win), w, h)
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+on_error :: proc(conn: ^x11.Connection, err: ^x11.Error) {
+	emit("error x11 code %d major %d minor %d value %d", err.code, err.major_opcode, err.minor_opcode, err.bad_value)
+}
+
+on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
+	#partial switch e in ev.data {
+	case x11.Key_Press_Event:
+		emit("key %d pressed keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
+	case x11.Key_Release_Event:
+		emit("key %d released keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
+	case x11.Button_Press_Event:
+		emit("%sbutton %d pressed %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
+	case x11.Button_Release_Event:
+		emit("%sbutton %d released %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
+	case x11.Motion_Notify_Event:
+		emit("%smotion %d %d", prefix(e.event), e.event_x, e.event_y)
+	case x11.Enter_Notify_Event:
+		emit("%spointer_enter %d %d", prefix(e.event), e.event_x, e.event_y)
+	case x11.Leave_Notify_Event:
+		emit("%spointer_leave", prefix(e.event))
+	case x11.Focus_In_Event:
+		emit("keyboard_enter detail %d mode %d", e.detail, e.mode)
+	case x11.Focus_Out_Event:
+		emit("keyboard_leave detail %d mode %d", e.detail, e.mode)
+	case x11.Expose_Event:
+		if e.count == 0 {
+			if e.window == app.win {
+				draw(app.win, app.width, app.height)
+			} else if e.window == app.popup && app.popup != 0 {
+				draw(app.popup, POPUP_W, POPUP_H)
+			}
+		}
+	case x11.Configure_Notify_Event:
+		if e.window != app.win && e.window != app.popup {
+			break
+		}
+		emit("%sconfigure %d %d %d %d%s", prefix(e.window), e.width, e.height, e.x, e.y, ev.sent ? " synthetic" : "")
+		if e.window == app.win && (int(e.width) != app.width || int(e.height) != app.height) {
+			app.width, app.height = int(e.width), int(e.height)
+			draw(app.win, app.width, app.height)
+		}
+	case x11.Map_Notify_Event:
+		emit("%smap", prefix(e.window))
+		if e.window == app.win && !app.mapped_once {
+			app.mapped_once = true
+			emit("ready")
+			if app.popup_wanted {
+				create_popup()
+			}
+		}
+	case x11.Unmap_Notify_Event:
+		emit("%sunmap", prefix(e.window))
+	case x11.Reparent_Notify_Event:
+		emit("reparent %d %d", e.x, e.y)
+	case x11.Client_Message_Event:
+		handle_client_message(e)
+	case x11.Property_Notify_Event:
+		handle_property_notify(e)
+	case x11.Selection_Request_Event:
+		handle_selection_request(e)
+	case x11.Selection_Clear_Event:
+		if e.selection == atom(.CLIPBOARD) {
+			app.owning = false
+			emit("clipboard_lost")
+		}
+	case x11.Selection_Notify_Event:
+		handle_selection_notify(e)
+	}
+}
+
+handle_client_message :: proc(e: x11.Client_Message_Event) {
+	words := x11.client_message_u32(e)
+	if e.type == atom(.WM_PROTOCOLS) && e.format == 32 {
+		switch words[0] {
+		case atom(.WM_DELETE_WINDOW):
+			emit("close")
+			os.exit(0)
+		case atom(.WM_TAKE_FOCUS):
+			emit("take_focus %d", words[1])
+			x11.set_input_focus(app.conn, app.win, x11.REVERT_TO_PARENT, words[1])
+			return
+		}
+		emit("client_message WM_PROTOCOLS %s", atom_label(words[0]))
+		return
+	}
+	emit("client_message %s %d %d %d %d %d %d", atom_label(e.type), e.format, words[0], words[1], words[2], words[3], words[4])
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard
+// ---------------------------------------------------------------------------
+
+// The largest property chunk that fits in one ChangeProperty request.
+chunk_size :: proc() -> int {
+	return x11.max_request_bytes(app.conn) - 64
+}
+
+handle_property_notify :: proc(e: x11.Property_Notify_Event) {
+	if e.window == app.win && e.atom == atom(._AUTODE_TIMESTAMP) && e.state == x11.PROPERTY_NEW_VALUE && !app.timestamp_done {
+		app.timestamp_done = true
+		start_clipboard(e.time)
+		return
+	}
+	if e.window == app.win && e.atom == atom(._AUTODE_CLIP) && e.state == x11.PROPERTY_NEW_VALUE && app.clip_state == .Incr {
+		x11.get_property(app.conn, app.win, atom(._AUTODE_CLIP), on_incr_chunk, delete = true)
+		return
+	}
+	if e.state != x11.PROPERTY_DELETE {
+		return
+	}
+	for &t, i in app.transfers {
+		if t.requestor != e.window || t.property != e.atom {
+			continue
+		}
+		// The requestor took the previous chunk: send the next one, or the
+		// zero-length property that ends the transfer.
+		n := min(chunk_size(), len(t.data) - t.offset)
+		x11.change_property(app.conn, x11.PROP_MODE_REPLACE, t.requestor, t.property, t.type, 8, t.data[t.offset:t.offset + n])
+		t.offset += n
+		if n == 0 {
+			emit("incr_done %d", len(t.data))
+			requestor := t.requestor
+			unordered_remove(&app.transfers, i)
+			if requestor != app.win && !has_transfer_to(requestor) {
+				x11.change_window_attributes(app.conn, requestor, x11.value_list({x11.CW_EVENT_MASK, 0}))
+			}
+		}
+		return
+	}
+}
+
+has_transfer_to :: proc(w: x11.Window) -> bool {
+	for t in app.transfers {
+		if t.requestor == w {
+			return true
+		}
+	}
+	return false
+}
+
+start_clipboard :: proc(time: x11.Timestamp) {
+	if app.set_clipboard {
+		app.owner_time = time
+		x11.set_selection_owner(app.conn, app.win, atom(.CLIPBOARD), time)
+		x11.get_selection_owner(app.conn, atom(.CLIPBOARD), on_owner_set)
+	} else if app.get_clipboard {
+		app.owner_time = time
+		x11.get_selection_owner(app.conn, atom(.CLIPBOARD), on_owner_get)
+	}
+}
+
+on_owner_set :: proc(conn: ^x11.Connection, owner: x11.Window, err: ^x11.Error, data: rawptr) {
+	if err != nil || owner != app.win {
+		emit("error clipboard owner")
+		return
+	}
+	app.owning = true
+	emit("clipboard_owner %d", len(app.clip_utf8))
+}
+
+on_owner_get :: proc(conn: ^x11.Connection, owner: x11.Window, err: ^x11.Error, data: rawptr) {
+	if err != nil || owner == x11.NONE {
+		emit("clipboard: <none>")
+		app.clip_state = .Done
+		return
+	}
+	app.clip_state = .Converting
+	x11.convert_selection(conn, app.win, atom(.CLIPBOARD), atom(.UTF8_STRING), atom(._AUTODE_CLIP), app.owner_time)
+}
+
+handle_selection_notify :: proc(e: x11.Selection_Notify_Event) {
+	if e.requestor != app.win || e.selection != atom(.CLIPBOARD) || app.clip_state != .Converting {
+		return
+	}
+	if e.property == x11.NONE {
+		emit("clipboard: <refused>")
+		app.clip_state = .Done
+		return
+	}
+	app.clip_state = .Reading
+	x11.get_property(app.conn, app.win, e.property, on_clip_property, delete = true)
+}
+
+on_clip_property :: proc(conn: ^x11.Connection, prop: x11.Property, err: ^x11.Error, data: rawptr) {
+	if err != nil {
+		emit("clipboard: <error>")
+		app.clip_state = .Done
+		return
+	}
+	if prop.type == atom(.INCR) {
+		// Deleting the INCR property (delete = true) asked the owner for the first chunk.
+		app.clip_state = .Incr
+		app.clip_type = x11.NONE
+		clear(&app.clip_buf)
+		return
+	}
+	app.clip_type = prop.type
+	clear(&app.clip_buf)
+	append(&app.clip_buf, ..prop.value)
+	print_clipboard()
+}
+
+on_incr_chunk :: proc(conn: ^x11.Connection, prop: x11.Property, err: ^x11.Error, data: rawptr) {
+	if err != nil {
+		emit("clipboard: <error>")
+		app.clip_state = .Done
+		return
+	}
+	if app.clip_type == x11.NONE {
+		app.clip_type = prop.type
+	}
+	if len(prop.value) == 0 {
+		print_clipboard()
+		return
+	}
+	append(&app.clip_buf, ..prop.value)
+}
+
+print_clipboard :: proc() {
+	app.clip_state = .Done
+	b := strings.builder_make(0, len(app.clip_buf) + 16, context.temp_allocator)
+	strings.write_string(&b, "clipboard: ")
+	text := string(app.clip_buf[:])
+	if app.clip_type != atom(.UTF8_STRING) {
+		// STRING is Latin-1.
+		lb := strings.builder_make(0, len(app.clip_buf), context.temp_allocator)
+		for c in app.clip_buf {
+			strings.write_rune(&lb, rune(c))
+		}
+		text = strings.to_string(lb)
+	}
+	for c in transmute([]u8)text {
+		switch c {
+		case '\\': strings.write_string(&b, `\\`)
+		case '\n': strings.write_string(&b, `\n`)
+		case '\r': strings.write_string(&b, `\r`)
+		case:      strings.write_byte(&b, c)
+		}
+	}
+	emit("clipboard_bytes %d", len(text))
+	emit("%s", strings.to_string(b))
+}
+
+handle_selection_request :: proc(e: x11.Selection_Request_Event) {
+	conn := app.conn
+	// Obsolete requestors pass property None: use the target as the property.
+	property := e.property != x11.NONE ? e.property : e.target
+	ok := false
+	if app.owning && e.selection == atom(.CLIPBOARD) && e.owner == app.win {
+		switch e.target {
+		case atom(.TARGETS):
+			targets := [5]u32{atom(.TARGETS), atom(.TIMESTAMP), atom(.UTF8_STRING), x11.ATOM_STRING, atom(.TEXT)}
+			x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, e.requestor, property, x11.ATOM_ATOM, targets[:])
+			ok = true
+		case atom(.TIMESTAMP):
+			t := [1]u32{app.owner_time}
+			x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, e.requestor, property, x11.ATOM_INTEGER, t[:])
+			ok = true
+		case atom(.UTF8_STRING), atom(.TEXT):
+			send_text(e.requestor, property, atom(.UTF8_STRING), app.clip_utf8)
+			ok = true
+		case x11.ATOM_STRING:
+			send_text(e.requestor, property, x11.ATOM_STRING, app.clip_latin1)
+			ok = true
+		}
+	}
+	emit("selection_request %s%s", atom_label(e.target), ok ? "" : " refused")
+	x11.send_event(conn, false, e.requestor, 0, x11.Selection_Notify_Event {
+		time      = e.time,
+		requestor = e.requestor,
+		selection = e.selection,
+		target    = e.target,
+		property  = ok ? property : x11.NONE,
+	})
+}
+
+send_text :: proc(requestor: x11.Window, property, type: x11.Atom, data: []u8) {
+	conn := app.conn
+	if len(data) <= chunk_size() {
+		x11.change_property(conn, x11.PROP_MODE_REPLACE, requestor, property, type, 8, data)
+		return
+	}
+	// INCR (ICCCM 2.7.2): announce the size, then send one chunk each time the
+	// requestor deletes the property. We need its PropertyNotify events for that.
+	if requestor != app.win {
+		x11.change_window_attributes(conn, requestor, x11.value_list({x11.CW_EVENT_MASK, x11.EVENT_MASK_PROPERTY_CHANGE}))
+	}
+	size := [1]u32{u32(len(data))}
+	x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, requestor, property, atom(.INCR), size[:])
+	append(&app.transfers, Incr_Transfer{requestor = requestor, property = property, type = type, data = data})
+	emit("incr_start %d", len(data))
+}
+
+// UTF-8 to Latin-1; characters above U+00FF become '?'.
+latin1 :: proc(s: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(0, len(s), allocator)
+	for r in s {
+		strings.write_byte(&b, r <= 0xff ? u8(r) : '?')
+	}
+	return strings.to_string(b)
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+usage :: proc() -> ! {
+	fmt.eprintln("usage: x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]")
+	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]")
+	fmt.eprintln("                  [--override-redirect X,Y]")
+	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]")
+	os.exit(2)
+}
+
+parse_pair :: proc(s: string, sep: string) -> (a, b: int, ok: bool) {
+	parts := strings.split(s, sep, context.temp_allocator)
+	if len(parts) != 2 {
+		return
+	}
+	ok_a, ok_b: bool
+	a, ok_a = strconv.parse_int(parts[0], 10)
+	b, ok_b = strconv.parse_int(parts[1], 10)
+	return a, b, ok_a && ok_b
+}
+
+main :: proc() {
+	app.width = 320
+	app.height = 240
+	app.title = "Auto DE X11 Client"
+	app.instance = "autode-x11"
+	app.class = "autode.x11"
+	display := ""
+	args := os.args[1:]
+	for i := 0; i < len(args); i += 1 {
+		arg := args[i]
+		has_value := i + 1 < len(args)
+		ok := true
+		switch {
+		case arg == "--display" && has_value:
+			i += 1
+			display = args[i]
+		case arg == "--title" && has_value:
+			i += 1
+			app.title = args[i]
+		case arg == "--class" && has_value:
+			i += 1
+			parts := strings.split(args[i], ",", context.temp_allocator)
+			ok = len(parts) == 2
+			if ok {
+				app.instance, app.class = parts[0], parts[1]
+			}
+		case arg == "--size" && has_value:
+			i += 1
+			app.width, app.height, ok = parse_pair(args[i], "x")
+			ok = ok && app.width > 0 && app.height > 0
+		case arg == "--pos" && has_value:
+			i += 1
+			app.pos_x, app.pos_y, ok = parse_pair(args[i], ",")
+			app.has_pos = ok
+		case arg == "--min-size" && has_value:
+			i += 1
+			app.min_w, app.min_h, ok = parse_pair(args[i], "x")
+		case arg == "--take-focus":
+			app.take_focus = true
+		case arg == "--no-decorations":
+			app.no_decorations = true
+		case arg == "--motion":
+			app.motion = true
+		case arg == "--override-redirect" && has_value:
+			i += 1
+			app.popup_x, app.popup_y, ok = parse_pair(args[i], ",")
+			app.popup_wanted = ok
+		case arg == "--set-clipboard" && has_value:
+			i += 1
+			app.set_clipboard = true
+			app.clip_utf8 = transmute([]u8)args[i]
+			app.clip_latin1 = transmute([]u8)latin1(args[i], context.allocator)
+		case arg == "--set-clipboard-file" && has_value:
+			i += 1
+			data, err := os.read_entire_file(args[i], context.allocator)
+			if err != nil {
+				die("cannot read %s", args[i])
+			}
+			app.set_clipboard = true
+			app.clip_utf8 = data
+			app.clip_latin1 = transmute([]u8)latin1(string(data), context.allocator)
+		case arg == "--get-clipboard":
+			app.get_clipboard = true
+		case:
+			ok = false
+		}
+		if !ok || app.width > 0x7fff || app.height > 0x7fff {
+			usage()
+		}
+	}
+	if app.set_clipboard && app.get_clipboard {
+		usage()
+	}
+
+	conn, ok := x11.connect_display(display)
+	if !ok {
+		die("cannot connect to the X display %q", display != "" ? display : os.get_env("DISPLAY", context.temp_allocator))
+	}
+	app.conn = conn
+	conn.on_setup = on_setup
+	conn.on_event = on_event
+	conn.on_error = on_error
+
+	// One poll loop: wait for input, and for output space while the write
+	// buffer is not empty (large PutImage and INCR chunks can fill the socket).
+	for {
+		flushed, pending := x11.connection_flush(conn)
+		if !flushed {
+			break
+		}
+		fds := [1]linux.Poll_Fd{{fd = conn.fd, events = {.IN}}}
+		if pending {
+			fds[0].events += {.OUT}
+		}
+		if _, err := linux.poll(fds[:], -1); err != .NONE && err != .EINTR {
+			die("poll failed")
+		}
+		if .IN in fds[0].revents || .HUP in fds[0].revents || .ERR in fds[0].revents {
+			if !x11.connection_read(conn) {
+				break
+			}
+			if !x11.connection_dispatch(conn) {
+				break
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+	die("%s", conn.error_message != "" ? conn.error_message : "connection lost")
+}
