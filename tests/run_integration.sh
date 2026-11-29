@@ -149,6 +149,34 @@ echo "test: clipboard"
 ctl clipboard_set text='hello clipboard' >/dev/null
 ctl clipboard_get | grep -q '"text":"hello clipboard"' || fail "clipboard round trip"
 
+echo "test: large clipboard is written asynchronously"
+# More than the 64 KiB pipe buffer: a blocking write would stall the compositor.
+BIG=$(python3 -I -c "print('0123456789' * 10000, end='')")
+ctl clipboard_set text="$BIG" >/dev/null
+ctl clipboard_get | python3 -I -c "import json,sys; sys.exit(0 if len(json.load(sys.stdin)['text']) == 100000 else 1)" \
+	|| fail "large clipboard round trip"
+# Poll a client's stdout for a line.
+wait_output() {
+	local pid=$1 pattern=$2 tries=50
+	while (( tries-- > 0 )); do
+		ctl app_output pid="$pid" stream=stdout | grep -q -- "$pattern" && return 0
+		sleep 0.1
+	done
+	return 1
+}
+PPID_READ=$(ctl launch "{\"command\":[\"$CLIENT\",\"--paste\",\"read\",\"--title\",\"PasteRead\",\"--size\",\"120x80\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=PasteRead >/dev/null || fail "paste read window"
+wait_output "$PPID_READ" 'paste 100000' || fail "client did not receive all 100000 clipboard bytes"
+PPID_STALL=$(ctl launch "{\"command\":[\"$CLIENT\",\"--paste\",\"stall\",\"--title\",\"PasteStall\",\"--size\",\"120x80\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=PasteStall >/dev/null || fail "paste stall window"
+wait_output "$PPID_STALL" 'paste_stall' || fail "stalling client did not receive the selection"
+timeout 2 "$AUTODE" ctl get_state >/dev/null || fail "get_state blocked by a client that does not read the clipboard pipe"
+for t in PasteRead PasteStall; do
+	ID=$(ctl get_state | python3 -I -c "import json,sys; print([w['id'] for w in json.load(sys.stdin)['windows'] if w['title']=='$t'][0])")
+	ctl close window_id=$ID >/dev/null
+done
+ctl clipboard_set text='hello clipboard' >/dev/null
+
 echo "test: wait_for_idle ignores blinking carets, not animations"
 ctl launch "{\"command\":[\"$CLIENT\",\"--blink\",\"150\",\"--title\",\"Blink\",\"--size\",\"120x80\"]}" >/dev/null
 ctl wait_for_window title=Blink >/dev/null || fail "blink window"

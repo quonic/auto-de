@@ -64,3 +64,15 @@ now_ns :: proc() -> i64 {
 	ts, _ := linux.clock_gettime(.MONOTONIC)
 	return i64(ts.time_sec) * 1_000_000_000 + i64(ts.time_nsec)
 }
+
+// Write all of data to a regular file or memfd. Never use it for pipes or
+// sockets a client controls: those go through pipe_write_async.
+write_all_file :: proc(fd: linux.Fd, data: []u8) {
+	rest := data
+	for len(rest) > 0 {
+		n, err := linux.write(fd, rest)
+		if err == .EINTR { continue }
+		if err != .NONE || n <= 0 { return }
+		rest = rest[n:]
+	}
+}

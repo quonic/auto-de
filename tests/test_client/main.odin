@@ -2,7 +2,10 @@
 // Shows one window with a deterministic test pattern and prints every event it
 // receives to stdout, one per line, so tests can assert on them.
 //
-//   test_client [--size WxH] [--title TEXT]
+//   test_client [--size WxH] [--title TEXT] [--blink MS] [--animate] [--subsurface] [--csd]
+//               [--paste read|stall]
+//   --paste read:  receive each text selection, read it to EOF, print "paste N" (bytes)
+//   --paste stall: receive each text selection but never read the pipe ("paste_stall")
 package test_client
 
 import "core:fmt"
@@ -43,6 +46,9 @@ App :: struct {
 	pending_w:  int,
 	pending_h:  int,
 	running:    bool,
+	paste:      string, // "", "read" or "stall"
+	ddm:        ^wl.Object,
+	stalled:    [dynamic]linux.Fd, // read ends kept open and never read
 }
 
 app: App
@@ -67,6 +73,8 @@ registry_events := wl.Wl_Registry_Events {
 			app.spb = wl.wl_registry_bind(obj, name, &wl.wp_single_pixel_buffer_manager_v1_interface, 1)
 		case "zxdg_decoration_manager_v1":
 			app.deco_mgr = wl.wl_registry_bind(obj, name, &wl.zxdg_decoration_manager_v1_interface, 1)
+		case "wl_data_device_manager":
+			app.ddm = wl.wl_registry_bind(obj, name, &wl.wl_data_device_manager_interface, min(version, 3))
 		case "wl_seat":
 			app.seat = wl.wl_registry_bind(obj, name, &wl.wl_seat_interface, min(version, 7))
 			app.seat.handlers = &seat_events
@@ -292,6 +300,45 @@ frame_events := wl.Wl_Callback_Events {
 	},
 }
 
+data_device_events := wl.Wl_Data_Device_Events {
+	data_offer = proc(obj: ^wl.Object, id: ^wl.Object) {
+		id.handlers = &data_offer_events
+	},
+	selection = proc(obj: ^wl.Object, offer: ^wl.Object) {
+		if offer == nil {
+			return
+		}
+		fds: [2]linux.Fd
+		if linux.pipe2(&fds, {.CLOEXEC}) != .NONE {
+			emit("error pipe")
+			return
+		}
+		wl.wl_data_offer_receive(offer, "text/plain;charset=utf-8", fds[1])
+		wl.connection_flush(app.conn)
+		linux.close(fds[1])
+		if app.paste == "stall" {
+			append(&app.stalled, fds[0])
+			emit("paste_stall")
+			return
+		}
+		// Blocking read is fine here: the compositor writes asynchronously.
+		total := 0
+		buf: [16384]u8
+		for {
+			n, err := linux.read(fds[0], buf[:])
+			if err == .EINTR { continue }
+			if err != .NONE || n <= 0 { break }
+			total += n
+		}
+		linux.close(fds[0])
+		emit("paste %d", total)
+	},
+}
+
+data_offer_events := wl.Wl_Data_Offer_Events {
+	offer = proc(obj: ^wl.Object, mime_type: string) {},
+}
+
 buffer_events := wl.Wl_Buffer_Events {
 	release = proc(obj: ^wl.Object) {
 		wl.wl_buffer_destroy(obj)
@@ -321,6 +368,9 @@ main :: proc() {
 			app.with_sub = true
 		case args[i] == "--csd":
 			app.csd = true
+		case args[i] == "--paste" && i + 1 < len(args):
+			i += 1
+			app.paste = args[i]
 		case args[i] == "--title" && i + 1 < len(args):
 			i += 1
 			app.title = args[i]
@@ -343,6 +393,11 @@ main :: proc() {
 	if app.compositor == nil || app.shm == nil || app.wm_base == nil {
 		fmt.eprintln("test_client: missing wl_compositor, wl_shm or xdg_wm_base")
 		os.exit(1)
+	}
+
+	if app.paste != "" && app.ddm != nil && app.seat != nil {
+		dd := wl.wl_data_device_manager_get_data_device(app.ddm, app.seat)
+		dd.handlers = &data_device_events
 	}
 
 	app.surface = wl.wl_compositor_create_surface(app.compositor)
