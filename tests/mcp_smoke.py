@@ -66,6 +66,8 @@ state = text(tool("get_state"))
 assert any(e["id"] == "taskbar.start" for e in state["elements"])
 err = rpc("tools/call", {"name": "click", "arguments": {"target": "nope"}})
 assert err["isError"] and "unknown target" in err["content"][0]["text"]
+err = rpc("tools/call", {"name": "launch_app", "arguments": {"command": "true", "x11": True}})
+assert err["isError"] and "Xwayland" in err["content"][0]["text"], err
 print("ok: get_state + error reporting")
 
 proc.stdin.close()
@@ -81,6 +83,10 @@ if shutil.which("Xwayland"):
     xw = text(tool("get_state"))["xwayland"]
     assert xw["display"].startswith(":") and xw["state"] == "listening", xw
     print("ok: --xwayland session", xw["display"])
+    pid = text(tool("launch_app", command=["./build/x11_client", "--title", "MCP X11"], x11=True))["pid"]
+    win = text(tool("wait_for_window", title="MCP X11", timeout_ms=10000))
+    assert win["backend"] == "x11" and win["pid"] == pid and win["mapped"], win
+    print("ok: launch_app x11=true, window", win["id"], "backend", win["backend"])
     proc.stdin.close()
     proc.wait(timeout=5)
 

@@ -4,12 +4,14 @@
 //
 //   x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]
 //              [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]
-//              [--override-redirect X,Y]
+//              [--drag-move] [--override-redirect X,Y]
 //              [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
 //   --no-decorations:    _MOTIF_WM_HINTS without decorations
 //   --motion:            also print pointer motion
+//   --drag-move:         a left button press asks the WM to move the window
+//                        (_NET_WM_MOVERESIZE, like a client-side title bar)
 //   --override-redirect: after the main window maps, open a 120x80 override-redirect
 //                        popup at root position X,Y (events printed with a "popup_" prefix)
 //   --set-clipboard:     own CLIPBOARD with TEXT (TARGETS, UTF8_STRING, STRING, TEXT; INCR
@@ -39,6 +41,7 @@ Atom_Id :: enum {
 	_NET_WM_NAME,
 	_NET_WM_PID,
 	_MOTIF_WM_HINTS,
+	_NET_WM_MOVERESIZE,
 	UTF8_STRING,
 	CLIPBOARD,
 	TARGETS,
@@ -87,6 +90,7 @@ App :: struct {
 	take_focus:     bool,
 	no_decorations: bool,
 	motion:         bool,
+	drag_move:      bool,
 	mapped_once:    bool,
 	// --override-redirect
 	popup_wanted:   bool,
@@ -360,6 +364,14 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 		emit("key %d released keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
 	case x11.Button_Press_Event:
 		emit("%sbutton %d pressed %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
+		if app.drag_move && e.detail == 1 && e.event == app.win {
+			MOVERESIZE_MOVE :: 8
+			msg := x11.client_message_from_u32(app.win, atom(._NET_WM_MOVERESIZE),
+				{u32(i32(e.root_x)), u32(i32(e.root_y)), MOVERESIZE_MOVE, 1, 1})
+			x11.send_event(app.conn, false, app.screen.root,
+				x11.EVENT_MASK_SUBSTRUCTURE_REDIRECT | x11.EVENT_MASK_SUBSTRUCTURE_NOTIFY, msg)
+			emit("moveresize %d %d", e.root_x, e.root_y)
+		}
 	case x11.Button_Release_Event:
 		emit("%sbutton %d released %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
 	case x11.Motion_Notify_Event:
@@ -657,7 +669,7 @@ latin1 :: proc(s: string, allocator := context.temp_allocator) -> string {
 usage :: proc() -> ! {
 	fmt.eprintln("usage: x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]")
 	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]")
-	fmt.eprintln("                  [--override-redirect X,Y]")
+	fmt.eprintln("                  [--drag-move] [--override-redirect X,Y]")
 	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]")
 	os.exit(2)
 }
@@ -716,6 +728,8 @@ main :: proc() {
 			app.no_decorations = true
 		case arg == "--motion":
 			app.motion = true
+		case arg == "--drag-move":
+			app.drag_move = true
 		case arg == "--override-redirect" && has_value:
 			i += 1
 			app.popup_x, app.popup_y, ok = parse_pair(args[i], ",")

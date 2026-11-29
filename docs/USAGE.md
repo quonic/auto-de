@@ -162,6 +162,8 @@ autode ctl launch '{"command":["./myapp"],"cwd":"/src/myapp","env":{"MYAPP_DEBUG
   (`GDK_BACKEND`, `QT_QPA_PLATFORM`, `SDL_VIDEODRIVER`, `MOZ_ENABLE_WAYLAND`, ...). `DISPLAY`
   and `XAUTHORITY` are removed, unless the session runs with `--xwayland`: then `DISPLAY`
   points to its X display.
+- `x11: true` runs the app as an X11 client (needs `--xwayland`), see
+  [X11 apps](#x11-apps-xwayland).
 - `isolate_home: true` (or `autode run --isolate-home`) gives the app a fresh, empty `HOME`, so
   your own settings, profiles and recent files never leak into a test. The reply contains the
   `home` directory it used.
@@ -191,12 +193,15 @@ Pass it with `autode run --config autode.ini`. `exec` is split on whitespace and
 ## X11 apps (Xwayland)
 
 > [!NOTE]
-> Work in progress (milestone 9 in [PLAN.md](PLAN.md#milestone-9-xwayland)). X11 apps start
-> and run, but autode does not manage or draw their windows yet.
+> Work in progress (milestone 9 in [PLAN.md](PLAN.md#milestone-9-xwayland)). X11 windows are
+> shown and managed like Wayland windows, and the clipboard is shared. Menus, tooltips and
+> other override-redirect windows of X apps are not drawn yet.
 
 ```sh
 autode run --xwayland --clock 12:00 &
 # AUTODE_READY display=autode-0 control=/run/user/1000/autode-0.ctl xdisplay=:2
+autode ctl launch '{"command":["xterm"],"x11":true}'
+autode ctl wait_for_window app_id=XTerm
 ```
 
 - autode reserves a free X display `:N` (lock file `/tmp/.XN-lock`, socket
@@ -204,8 +209,16 @@ autode run --xwayland --clock 12:00 &
 - Xwayland starts on the first X connection, so sessions that run no X11 app pay nothing. It
   runs rootless with wl_shm buffers (`-shm`, no GPU), and autode is its window manager.
 - Launched apps get `DISPLAY=:N`. Toolkits that support Wayland still pick Wayland, because
-  the Wayland variables are set too. To run an app as an X11 client, override them in `env`,
-  for example `GDK_BACKEND=x11` or `QT_QPA_PLATFORM=xcb`.
+  the Wayland variables are set too. `launch` with `x11: true` runs an app as an X11 client: it
+  sets `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `SDL_VIDEODRIVER=x11` (and the other toolkit
+  variables) and removes `WAYLAND_DISPLAY`.
+- X11 windows get the same frame, cascade placement, focus, taskbar button, move, resize,
+  maximize, minimize and close as Wayland windows, and are driven with the same methods.
+  `get_state` marks them with `"backend": "x11"`. `title` comes from `_NET_WM_NAME`/`WM_NAME`,
+  `app_id` from the class in `WM_CLASS` (`XTerm`, not `xterm`). Positions an app asks for are
+  ignored: the cascade places every window, so screenshots are deterministic.
+- `close` sends `WM_DELETE_WINDOW`, or disconnects the app when it does not support it.
+  `minimize` sets `WM_STATE` to Iconic.
 - `get_state.xwayland` shows `{display, state}`. `state` is `listening` (not started),
   `starting`, `ready`, or `failed` (Xwayland exited before it was ready; X clients are then
   refused). If Xwayland dies later, autode listens again and restarts it on the next X client.

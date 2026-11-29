@@ -42,6 +42,7 @@ origin at the top left of the screen. Replies of `{"ok": true}` are written as *
   "start_menu_open": false,
   "windows": [{
     "id": 2, "title": "Terminal", "app_id": "kitty", "pid": 4242,
+    "backend": "wayland",            // "wayland" (xdg_toplevel) or "x11" (through Xwayland)
     "x": 88, "y": 88, "width": 648, "height": 427,   // outer frame, as seen on screen
     "content": {"x": 92, "y": 111, "width": 640, "height": 400},  // client area
     "decorations": "server",         // "server" (our title bar) or "client" (the app's own)
@@ -60,6 +61,11 @@ origin at the top left of the screen. Replies of `{"ok": true}` are written as *
 
 `xwayland.state` is `off`, `listening` (Xwayland starts on the first X client), `starting`,
 `ready`, or `failed`. See [USAGE.md](USAGE.md#x11-apps-xwayland).
+
+X11 windows are listed like Wayland windows. Their `title` is `_NET_WM_NAME` (else `WM_NAME`),
+`app_id` is the class part of `WM_CLASS` (for example `XTerm`), and `pid` is `_NET_WM_PID`
+(else the X server's record of the client). `decorations` is `client` when the app turns the
+frame off with `_MOTIF_WM_HINTS`.
 
 ## Mouse
 
@@ -102,13 +108,13 @@ All of these take `window_id`.
 | `maximize` | | *ok* |
 | `restore` | | *ok*. Un-maximizes and focuses. Use it on a minimized window to show it again |
 | `move` | `x`, `y` | *ok*. New top-left of the outer frame |
-| `resize` | `width`, `height` | *ok*. Asks for a new content size. The app picks the final size, so check `get_state` after it redraws |
+| `resize` | `width`, `height` | *ok*. Asks for a new content size. The app picks the final size, so check `get_state` after it redraws. X11 windows get the size at once (within their size hints) |
 
 ## Apps
 
 | Method | Parameters | Reply |
 |--------|------------|-------|
-| `launch` | `command` (argv array), `env?` `{KEY: VALUE}`, `cwd?`, `isolate_home?` (default: the `--isolate-home` option) | `{pid, home}`. `home` is the fresh `HOME` when isolated, else empty |
+| `launch` | `command` (argv array), `env?` `{KEY: VALUE}`, `cwd?`, `isolate_home?` (default: the `--isolate-home` option), `x11?` (run as an X11 app: `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `SDL_VIDEODRIVER=x11`, no `WAYLAND_DISPLAY`; an error unless the session runs with `--xwayland`) | `{pid, home}`. `home` is the fresh `HOME` when isolated, else empty |
 | `processes` | none | `[{pid, command, running, exit_code}]` for every launched app |
 | `app_output` | `pid`, `stream?` (`stdout` or `stderr`; default both), `tail?` (last N bytes only) | `{stdout, stderr, running, exit_code}` |
 | `kill` | `pid` | *ok*. Sends SIGTERM to the app's process group |
@@ -199,7 +205,7 @@ Key names are case-insensitive. A single character (`a`, `7`, `/`) is also a key
 | `scroll` | `scroll` | |
 | `type_text` | `type_text` | |
 | `press_key` | `key` | |
-| `launch_app` | `launch` | `command` can also be one string |
+| `launch_app` | `launch` | `command` can also be one string; `x11: true` runs an X11 app |
 | `app_output` | `app_output` | |
 | `list_processes` | `processes` | |
 | `kill_app` | `kill` | |

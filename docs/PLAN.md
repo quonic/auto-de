@@ -302,28 +302,50 @@ read a payload larger than the pipe buffer (64 KiB) stalls the whole compositor.
 
 #### 9.6 Managed X windows
 
-- [ ] `X11_Window` backend: MapRequest, ConfigureRequest (honor size, ignore position: the
+- [x] `X11_Window` backend: MapRequest, ConfigureRequest (honor size, ignore position: the
       deterministic cascade places the window), DestroyNotify, UnmapNotify.
-- [ ] Pair X window and surface by serial. The window maps only after it is paired and has a
+- [x] Pair X window and surface by serial. The window maps only after it is paired and has a
       committed buffer.
-- [ ] Properties: `_NET_WM_NAME`/`WM_NAME` (title), `WM_CLASS` (app_id), `_NET_WM_PID` (pid),
+- [x] Properties: `_NET_WM_NAME`/`WM_NAME` (title), `WM_CLASS` (app_id), `_NET_WM_PID` (pid),
       `WM_NORMAL_HINTS` (min/max size), `_MOTIF_WM_HINTS` (server frame or none),
       `WM_TRANSIENT_FOR`, `_NET_WM_WINDOW_TYPE`, `WM_PROTOCOLS`, `WM_HINTS` (input).
-- [ ] `window_set_position` and `window_configure` send ConfigureWindow plus a synthetic
+- [x] `window_set_position` and `window_configure` send ConfigureWindow plus a synthetic
       ConfigureNotify, so X root coordinates always match screen coordinates.
-- [ ] Focus: SetInputFocus and/or `WM_TAKE_FOCUS` (ICCCM input model), `_NET_ACTIVE_WINDOW`,
+- [x] Focus: SetInputFocus and/or `WM_TAKE_FOCUS` (ICCCM input model), `_NET_ACTIVE_WINDOW`,
       Wayland keyboard enter on the paired surface.
-- [ ] Close: `WM_DELETE_WINDOW` if supported, else KillClient. Minimize: `WM_STATE` Iconic.
-- [ ] Client requests: `_NET_WM_STATE` (maximize, fullscreen), `_NET_WM_MOVERESIZE` (uses the
-      existing interactive move/resize).
-- [ ] `get_state`: each window gets `backend: "wayland" | "x11"`. CONTROL.md, MCP descriptions.
-- [ ] `launch` gets `x11: true`: sets `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+- [x] Close: `WM_DELETE_WINDOW` if supported, else KillClient. Minimize: `WM_STATE` Iconic.
+- [x] Client requests: `_NET_WM_STATE` (maximize; fullscreen is ignored, see below),
+      `_NET_WM_MOVERESIZE` (uses the existing interactive move/resize).
+- [x] `get_state`: each window gets `backend: "wayland" | "x11"`. CONTROL.md, MCP descriptions.
+- [x] `launch` gets `x11: true`: sets `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
       `SDL_VIDEODRIVER=x11` and removes `WAYLAND_DISPLAY`. CONTROL.md, `TOOLS`, `tests/mcp_smoke.py`.
-- [ ] `tests/x11_client`: a minimal X client on `src/x11`. It sets title and class, draws a known
+- [x] `tests/x11_client`: a minimal X client on `src/x11`. It sets title and class, draws a known
       pattern with PutImage, and prints key and button events to stdout.
-- [ ] Integration tests: golden screenshot of the X client in a frame; click and `type_text`
+- [x] Integration tests: golden screenshot of the X client in a frame; click and `type_text`
       events (X keycode = evdev keycode + 8); no key repeat; `close` through `WM_DELETE_WINDOW`;
       `wait_for_window` by title and app_id; pid in `get_state`.
+
+Notes on what was built (`src/server/xwm_window.odin`):
+
+- Every top-level X window gets a record at CreateNotify (override-redirect ones too, for 9.8).
+  A Window exists only while the X window is managed: from MapRequest to UnmapNotify. An
+  unmap is an ICCCM withdrawal, so the Window goes away; a new MapRequest makes a new Window
+  with a new id (GTK on Wayland does the same when it hides a window).
+- The window is shown when it is paired, its surface has content, and the properties asked for
+  at MapRequest have arrived (a GetInputFocus after them marks the end of the batch). Title,
+  frame (`_MOTIF_WM_HINTS`) and size hints are therefore known before the cascade places it,
+  whichever of the X and Wayland connections is read first.
+- The managed-window atoms are a second enum (`Xwm_Win_Atom`), interned before the root setup,
+  so `xwm.odin` changes stay small. Also implemented: `WM_CHANGE_STATE` (iconify),
+  `_NET_CLOSE_WINDOW`, `_NET_FRAME_EXTENTS`, `_NET_WM_STATE_FOCUSED`/`_HIDDEN`, and giving the
+  X focus back when a client moves it to another top-level window.
+- When a Wayland window (or nothing) is focused, the X focus is set to None.
+- `_NET_WM_STATE_FULLSCREEN` is ignored: there is no fullscreen state for Wayland windows
+  either (`xdg_toplevel.set_fullscreen` is a no-op). It can come with fullscreen support.
+- BadWindow errors are logged only with `--debug`: they are the normal race of a client
+  destroying a window while our requests are on the way.
+- `tests/x11_client` got `--drag-move` (sends `_NET_WM_MOVERESIZE` on a left press) to test
+  client-requested moves.
 
 #### 9.7 Clipboard bridge (CLIPBOARD only)
 

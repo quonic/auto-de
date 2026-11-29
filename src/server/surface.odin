@@ -36,6 +36,7 @@ Surface :: struct {
 	xwl_surface:  ^wl.Object, // xwayland_surface_v1 (role Xwayland)
 	xwl_serial:   u64,        // pairs the surface with an X window (0 = none yet)
 	p_xwl_serial: u64,
+	xwl_window:   ^X11_Window, // the paired X window (role Xwayland), nil until paired
 	stack:        [dynamic]^Surface, // self + subsurfaces, bottom to top (empty = no children)
 
 	// buffer scale and viewport (pending -> current on commit)
@@ -92,6 +93,9 @@ surface_destroyed :: proc(obj: ^wl.Object) {
 	}
 	if s.xwl_surface != nil {
 		s.xwl_surface.data = nil
+	}
+	if s.xwl_window != nil {
+		xwm_surface_destroyed(s)
 	}
 	if s.xdg != nil {
 		s.xdg.surface = nil

@@ -820,8 +820,11 @@ xsel_on_requestor_delete :: proc(conn: ^x11.Connection, window: x11.Window, prop
 }
 
 // The event mask the XWM itself keeps on a client window, restored after an
-// INCR transfer. Managed windows (9.6) must report theirs here.
+// INCR transfer: XWM_MANAGED_EVENT_MASK on managed windows, none otherwise.
 xsel_base_event_mask :: proc(w: x11.Window) -> u32 {
+	if xw := xwm_find(w); xw != nil && xw.window != nil {
+		return XWM_MANAGED_EVENT_MASK
+	}
 	return 0
 }
 

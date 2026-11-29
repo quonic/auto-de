@@ -9,8 +9,8 @@ package server
 // RedirectSubwindows (manual: we draw the windows), the EWMH check window, and
 // ownership of WM_S0. Xwayland started with -wm accepts no X clients until a
 // window manager owns WM_S0, so apps never see the display without us.
-// Managing windows (pairing with wl_surfaces, placement, focus) is not done
-// yet: map and configure requests are passed through unchanged.
+// Managed windows (pairing with wl_surfaces, placement, focus) are in
+// xwm_window.odin.
 
 import "core:mem"
 import "core:reflect"
@@ -59,6 +59,10 @@ xwm_start :: proc(fd: linux.Fd) {
 	xwm.conn.on_setup = xwm_on_setup
 	xwm.conn.on_event = xwm_on_event
 	xwm.conn.on_error = proc(conn: ^x11.Connection, err: ^x11.Error) {
+		// BadWindow is normal: clients destroy windows while our requests are on the way.
+		if err.code == x11.ERROR_WINDOW && !srv.debug {
+			return
+		}
 		log("xwm: X error %d (request %d.%d, value 0x%x)", err.code, err.major_opcode, err.minor_opcode, err.bad_value)
 	}
 	xwm.watch = Watch{fd = fd, callback = on_xwm_io}
@@ -70,6 +74,7 @@ xwm_stop :: proc() {
 	if xwm.conn == nil {
 		return
 	}
+	xwm_windows_shutdown()
 	xsel_stop()
 	xwm_unpoll()
 	x11.connection_destroy(xwm.conn) // closes the fd
@@ -146,7 +151,7 @@ xwm_on_setup :: proc(conn: ^x11.Connection, ok: bool) {
 			for a in Xwm_Atom {
 				xwm.atoms[a] = atoms[int(a)]
 			}
-			xwm_setup_root(conn)
+			xwm_windows_setup(conn, xwm_setup_root)
 		})
 	})
 }
@@ -165,8 +170,7 @@ xwm_setup_root :: proc(conn: ^x11.Connection) {
 	x11.change_property(conn, x11.PROP_MODE_REPLACE, xwm.root, A[._NET_SUPPORTING_WM_CHECK], x11.ATOM_WINDOW, 32, mem.slice_to_bytes(check))
 	x11.change_property(conn, x11.PROP_MODE_REPLACE, xwm.check, A[._NET_SUPPORTING_WM_CHECK], x11.ATOM_WINDOW, 32, mem.slice_to_bytes(check))
 	x11.change_property_string(conn, x11.PROP_MODE_REPLACE, xwm.check, A[._NET_WM_NAME], A[.UTF8_STRING], "AutoDE")
-	// Only what is implemented so far.
-	supported := []u32{u32(A[._NET_SUPPORTING_WM_CHECK]), u32(A[._NET_WM_NAME])}
+	supported := xwm_supported_atoms()
 	x11.change_property(conn, x11.PROP_MODE_REPLACE, xwm.root, A[._NET_SUPPORTED], x11.ATOM_ATOM, 32, mem.slice_to_bytes(supported))
 	// ICCCM window manager and EWMH compositing manager. WM_S0 opens the display.
 	x11.set_selection_owner(conn, xwm.check, A[.WM_S0])
@@ -183,32 +187,9 @@ xwm_setup_root :: proc(conn: ^x11.Connection) {
 }
 
 xwm_on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
+	// Selection traffic first; everything else is window management.
 	if xsel_handle_event(conn, ev) {
 		return
 	}
-	#partial switch e in ev.data {
-	case x11.Map_Request_Event:
-		// Not managed yet: let the window map as requested.
-		x11.map_window(conn, e.window)
-	case x11.Configure_Request_Event:
-		v: x11.Value_List
-		m := u32(e.value_mask)
-		x11.value_list_set(&v, m & x11.CONFIG_X, u32(i32(e.x)))
-		x11.value_list_set(&v, m & x11.CONFIG_Y, u32(i32(e.y)))
-		x11.value_list_set(&v, m & x11.CONFIG_WIDTH, u32(e.width))
-		x11.value_list_set(&v, m & x11.CONFIG_HEIGHT, u32(e.height))
-		x11.value_list_set(&v, m & x11.CONFIG_BORDER_WIDTH, u32(e.border_width))
-		x11.value_list_set(&v, m & x11.CONFIG_SIBLING, u32(e.sibling))
-		x11.value_list_set(&v, m & x11.CONFIG_STACK_MODE, u32(e.stack_mode))
-		x11.configure_window(conn, e.window, v)
-	}
-}
-
-// A wl_surface of Xwayland got its serial (xwayland_surface_v1.set_serial).
-// Pairing it with the X window that announced the same serial in a
-// WL_SURFACE_SERIAL message comes with managed windows.
-xwm_surface_serial :: proc(s: ^Surface) {
-	if srv.debug {
-		log("xwm: surface serial %d", s.xwl_serial)
-	}
+	xwm_window_event(conn, ev)
 }

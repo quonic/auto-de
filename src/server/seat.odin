@@ -232,6 +232,9 @@ window_of_surface :: proc(surface: ^Surface) -> ^Window {
 	if s != nil && s.xdg != nil {
 		return xdg_window_of(s.xdg)
 	}
+	if s != nil && s.xwl_window != nil {
+		return s.xwl_window.window
+	}
 	return nil
 }
 
@@ -240,6 +243,9 @@ toplevel_of_surface :: proc(surface: ^Surface) -> ^Window {
 	s := surface_root(surface)
 	if s != nil && s.xdg != nil && s.xdg.role == .Toplevel {
 		return s.xdg.window
+	}
+	if s != nil && s.xwl_window != nil {
+		return s.xwl_window.window
 	}
 	return nil
 }

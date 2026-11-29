@@ -61,6 +61,16 @@ APP_ENV := []string {
 	"XDG_SESSION_TYPE=wayland",
 }
 
+// Toolkit settings for `launch x11=true` (they replace APP_ENV entries).
+X11_APP_ENV := []string {
+	"GDK_BACKEND=x11",
+	"QT_QPA_PLATFORM=xcb",
+	"SDL_VIDEODRIVER=x11",
+	"CLUTTER_BACKEND=x11",
+	"MOZ_ENABLE_WAYLAND=0",
+	"ELECTRON_OZONE_PLATFORM_HINT=x11",
+}
+
 // Variables removed from the inherited environment.
 STRIP_ENV := []string {
 	"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "GDK_BACKEND", "QT_QPA_PLATFORM",
@@ -77,7 +87,8 @@ env_key :: proc(kv: string) -> string {
 	return i < 0 ? kv : kv[:i]
 }
 
-build_env :: proc(extra: []string, allocator := context.temp_allocator) -> []string {
+// x11: the app gets no WAYLAND_DISPLAY, so it can only use Xwayland.
+build_env :: proc(extra: []string, allocator := context.temp_allocator, x11 := false) -> []string {
 	out: [dynamic]string
 	out.allocator = allocator
 	inherited, _ := os.environ(allocator)
@@ -91,7 +102,9 @@ build_env :: proc(extra: []string, allocator := context.temp_allocator) -> []str
 		}
 		append(&out, kv)
 	}
-	append(&out, strings.concatenate({"WAYLAND_DISPLAY=", srv.display_name}, allocator))
+	if !x11 {
+		append(&out, strings.concatenate({"WAYLAND_DISPLAY=", srv.display_name}, allocator))
+	}
 	if d := xwayland_display_env(); d != "" {
 		has_display := false
 		for e in extra {
@@ -136,7 +149,8 @@ to_cstrings :: proc(list: []string, allocator := context.temp_allocator) -> [^]c
 }
 
 // Start an app on our display. stdout/stderr are captured (see app_output).
-launch_app :: proc(command: []string, extra_env: []string, isolate_home := false, cwd := "") -> (pid: int, ok: bool) {
+// x11: force X11 toolkits and hide the Wayland display (needs Xwayland).
+launch_app :: proc(command: []string, extra_env: []string, isolate_home := false, cwd := "", x11 := false) -> (pid: int, ok: bool) {
 	exe, found := find_executable(command[0])
 	if !found {
 		log("launch: %s not found", command[0])
@@ -158,9 +172,18 @@ launch_app :: proc(command: []string, extra_env: []string, isolate_home := false
 			strings.concatenate({"XDG_STATE_HOME=", h, "/.local/state"}, context.temp_allocator),
 			strings.concatenate({"XDG_CACHE_HOME=", h, "/.cache"}, context.temp_allocator))
 	}
+	if x11 {
+		// Before extra_env, so the caller's env still wins.
+		outer: for kv in X11_APP_ENV {
+			for e in extra_env {
+				if env_key(e) == env_key(kv) { continue outer }
+			}
+			append(&env_extra, kv)
+		}
+	}
 	append(&env_extra, ..extra_env)
 
-	res, spawned := spawn(exe, command, build_env(env_extra[:]), Spawn_Options {
+	res, spawned := spawn(exe, command, build_env(env_extra[:], x11 = x11), Spawn_Options {
 		cwd = cwd,
 		stdout = .Capture,
 		stderr = .Capture,

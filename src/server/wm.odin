@@ -12,11 +12,12 @@ TITLE_H :: 18  // title bar height
 
 cascade_index: int
 
-// Protocol side of a managed window. Only xdg_toplevel exists so far; an
-// X11 (Xwayland) backend will be added. Code outside the backend files uses
-// the window_* procedures below instead of switching on this.
+// Protocol side of a managed window: xdg_toplevel (xdg.odin) or an X11
+// window through Xwayland (xwm_window.odin). Code outside the backend files
+// uses the window_* procedures below instead of switching on this.
 Window_Backend :: union {
 	^Xdg_Toplevel,
+	^X11_Window,
 }
 
 Window :: struct {
@@ -40,7 +41,7 @@ Window :: struct {
 }
 
 // Surfaces drawn above windows and the taskbar, topmost last. Only xdg popups
-// so far; X11 override-redirect windows will be added.
+// so far; X11 override-redirect windows will be added (milestone 9.8).
 Overlay :: union {
 	^Popup,
 }
@@ -57,6 +58,8 @@ window_surface :: proc(w: ^Window) -> ^Surface {
 		if b.xdg != nil {
 			return b.xdg.surface
 		}
+	case ^X11_Window:
+		return b.surface
 	}
 	return nil
 }
@@ -68,15 +71,19 @@ window_geometry :: proc(w: ^Window) -> render.Rect {
 		if b.xdg != nil {
 			return xdg_geometry(b.xdg)
 		}
+	case ^X11_Window:
+		return xwm_window_geometry(b)
 	}
 	return {}
 }
 
 // Send the current state (size request, activated, maximized, ...) to the client.
 window_configure :: proc(w: ^Window) {
-	switch _ in w.backend {
+	switch b in w.backend {
 	case ^Xdg_Toplevel:
 		toplevel_send_configure(w)
+	case ^X11_Window:
+		xwm_window_configure(b)
 	}
 }
 
@@ -85,6 +92,8 @@ window_close :: proc(w: ^Window) {
 	switch b in w.backend {
 	case ^Xdg_Toplevel:
 		wl.xdg_toplevel_send_close(b.toplevel)
+	case ^X11_Window:
+		xwm_window_close(b)
 	}
 }
 
@@ -92,8 +101,30 @@ window_pid :: proc(w: ^Window) -> i32 {
 	switch b in w.backend {
 	case ^Xdg_Toplevel:
 		return b.client.pid
+	case ^X11_Window:
+		return b.pid
 	}
 	return 0
+}
+
+// "wayland" or "x11" (get_state).
+window_backend_name :: proc(w: ^Window) -> string {
+	switch _ in w.backend {
+	case ^Xdg_Toplevel:
+		return "wayland"
+	case ^X11_Window:
+		return "x11"
+	}
+	return ""
+}
+
+// The window was minimized or restored (X11: WM_STATE Iconic / Normal).
+window_minimized_changed :: proc(w: ^Window) {
+	switch b in w.backend {
+	case ^Xdg_Toplevel:
+	case ^X11_Window:
+		xwm_window_minimized(b)
+	}
 }
 
 // Move the window geometry origin to a screen position. Every move goes
@@ -101,6 +132,9 @@ window_pid :: proc(w: ^Window) -> i32 {
 window_set_position :: proc(w: ^Window, x, y: int) {
 	w.x = x
 	w.y = y
+	if b, is_x11 := w.backend.(^X11_Window); is_x11 {
+		xwm_send_geometry(b)
+	}
 }
 
 // The visible surface of an overlay, or nil if it is not shown.
@@ -125,6 +159,10 @@ surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
 	}
 	if s.xdg != nil {
 		return xdg_surface_screen_pos(s.xdg)
+	}
+	if s.xwl_window != nil && s.xwl_window.window != nil {
+		w := s.xwl_window.window
+		return w.x, w.y, w.mapped
 	}
 	return 0, 0, false
 }
@@ -230,7 +268,10 @@ window_focus :: proc(w: ^Window) {
 		window_configure(prev)
 	}
 	if w != nil {
-		w.minimized = false
+		if w.minimized {
+			w.minimized = false
+			window_minimized_changed(w)
+		}
 		window_raise(w)
 		if !w.activated {
 			w.activated = true
@@ -238,6 +279,7 @@ window_focus :: proc(w: ^Window) {
 		}
 	}
 	update_keyboard_focus()
+	xwm_focus_changed()
 	damage_all()
 }
 
@@ -264,6 +306,7 @@ srv_focus_lost :: proc() {
 		}
 	}
 	keyboard_set_focus(nil)
+	xwm_focus_changed()
 }
 
 window_set_maximized :: proc(w: ^Window, maximized: bool) {

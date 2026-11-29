@@ -54,6 +54,7 @@ Window_Info :: struct {
 	title:       string,
 	app_id:      string,
 	pid:         i32,
+	backend:     string, // "wayland" or "x11"
 	x:           int, // outer frame (what you see on screen)
 	y:           int,
 	width:       int,
@@ -102,6 +103,7 @@ window_info :: proc(w: ^Window, z: int) -> Window_Info {
 		title       = w.title,
 		app_id      = w.app_id,
 		pid         = window_pid(w),
+		backend     = window_backend_name(w),
 		x           = f.x,
 		y           = f.y,
 		width       = f.w,
@@ -273,7 +275,12 @@ method_launch :: proc(req: ^Request) {
 		isolate = isolate_home_default
 	}
 	cwd, _ := param_string(req, "cwd")
-	pid, launched := launch_app(cmd, extra[:], isolate, cwd)
+	x11, _ := param_bool(req, "x11")
+	if x11 && xwl.state == .Off {
+		reply_error(req, "x11 needs Xwayland: start the session with --xwayland")
+		return
+	}
+	pid, launched := launch_app(cmd, extra[:], isolate, cwd, x11)
 	if !launched {
 		reply_error(req, fmt.tprintf("failed to launch %v", cmd))
 		return
