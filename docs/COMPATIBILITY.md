@@ -27,6 +27,9 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
   (positions do wait for the parent). This can show a torn intermediate frame, never a wrong final one.
 - **No Xwayland**: X11-only apps don't run. Most toolkits pick Wayland automatically because
   `DISPLAY` is unset and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set.
+- **X11 clipboard**: only `CLIPBOARD` is shared between X and Wayland apps. `PRIMARY`
+  (select, then middle-click) stays inside X, because Wayland has no primary selection here.
+  `MULTIPLE` conversions are refused.
 - **Text input**: `type_text` covers ASCII with a US layout. Non-ASCII text can be pasted with
   `clipboard_set` + `ctrl+v`.
 - **No drag-and-drop** between apps (`start_drag` is cancelled), no touch, no tablets.

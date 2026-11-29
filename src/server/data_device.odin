@@ -4,7 +4,8 @@ package server
 // automation API. Drag-and-drop is not supported: start_drag cancels the source.
 // Every transfer out of a source goes through data_source_send. Automation-owned
 // data is written by a non-blocking pipe writer on the loop, so a client that does
-// not read the pipe cannot stall the compositor.
+// not read the pipe cannot stall the compositor. The CLIPBOARD of X apps is
+// bridged in xwm_selection.odin (.X11 sources, xwm_selection_changed).
 
 import "core:strings"
 import "core:sys/linux"
@@ -13,14 +14,15 @@ import wl "autode:wl"
 Data_Source_Kind :: enum {
 	Wayland,    // a wl_data_source of a client
 	Automation, // set by clipboard_set
-	X11,        // reserved for the Xwayland clipboard bridge (not implemented)
+	X11,        // CLIPBOARD of an X client (xwm_selection.odin)
 }
 
 Data_Source :: struct {
-	kind:  Data_Source_Kind,
-	obj:   ^wl.Object, // .Wayland only; nil once the client destroys it
-	mimes: [dynamic]string,
-	text:  string, // .Automation: the clipboard content
+	kind:    Data_Source_Kind,
+	obj:     ^wl.Object, // .Wayland only; nil once the client destroys it
+	mimes:   [dynamic]string,
+	text:    string, // .Automation: the clipboard content
+	targets: [dynamic]u32, // .X11: the X target atom of each entry of mimes
 }
 
 Selection :: struct {
@@ -52,6 +54,7 @@ data_device_manager_requests := wl.Wl_Data_Device_Manager_Requests {
 				if !obj.conn.closing {
 					selection_broadcast()
 				}
+				xwm_selection_changed()
 			}
 			data_source_free(src)
 		}
@@ -75,6 +78,7 @@ data_source_free :: proc(src: ^Data_Source) {
 	}
 	for m in src.mimes { delete(m) }
 	delete(src.mimes)
+	delete(src.targets)
 	delete(src.text)
 	free(src)
 }
@@ -117,6 +121,7 @@ set_selection :: proc(src: ^Data_Source) {
 		}
 	}
 	selection_broadcast()
+	xwm_selection_changed()
 }
 
 // Offer the selection to the client with keyboard focus.
@@ -189,7 +194,7 @@ data_source_send :: proc(src: ^Data_Source, mime: string, fd: linux.Fd) {
 	case .Automation:
 		pipe_write_async(fd, transmute([]u8)src.text)
 	case .X11:
-		linux.close(fd)
+		xsel_receive(src, mime, fd)
 	}
 }
 
