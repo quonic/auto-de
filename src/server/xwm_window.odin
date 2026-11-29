@@ -15,8 +15,9 @@ package server
 //                    MapRequest makes a new Window
 //   DestroyNotify    the record goes away
 // X root coordinates are screen coordinates: the X window's position is the
-// window content origin (w.x, w.y). Override-redirect windows only get a
-// record; they are not managed (drawing them is milestone 9.8).
+// window content origin (w.x, w.y). Override-redirect windows (menus,
+// tooltips) are not managed: while mapped they are overlays (srv.overlays),
+// drawn at their own X position above windows and the taskbar, and never focused.
 
 import "core:reflect"
 import "core:strings"
@@ -33,6 +34,10 @@ Xwm_Win_Atom :: enum {
 	_NET_WM_MOVERESIZE,
 	_NET_CLOSE_WINDOW,
 	_NET_FRAME_EXTENTS,
+	_NET_WM_WINDOW_TYPE_MENU,
+	_NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+	_NET_WM_WINDOW_TYPE_POPUP_MENU,
+	_NET_WM_WINDOW_TYPE_COMBO,
 }
 
 // Window backend for an X11 window. Exists for every top-level X window
@@ -45,6 +50,7 @@ X11_Window :: struct {
 	x, y:              int,      // X geometry (root = screen coordinates)
 	width, height:     int,
 	override_redirect: bool,
+	in_overlays:       bool,     // override-redirect and mapped: in srv.overlays
 	props_ready:       bool,     // the properties asked for at MapRequest have arrived
 	// last geometry sent with ConfigureWindow (skip unchanged ones)
 	sent:              render.Rect,
@@ -122,6 +128,7 @@ xwm_supported_atoms :: proc() -> []u32 {
 xwm_windows_shutdown :: proc() {
 	refocus := false
 	for xw in xwin.list {
+		xwm_overlay_hide(xw)
 		if xw.surface != nil {
 			xw.surface.xwl_window = nil
 			xw.surface = nil
@@ -294,6 +301,65 @@ xwm_surface_serial :: proc(s: ^Surface) {
 			return
 		}
 	}
+}
+
+// Override-redirect windows: shown on top while mapped on the X side. Drawing
+// waits for the paired surface's content (overlay_surface), so the order of
+// MapNotify, pairing and the first commit does not matter.
+xwm_overlay_show :: proc(xw: ^X11_Window) {
+	if xw.in_overlays {
+		return
+	}
+	xw.in_overlays = true
+	append(&srv.overlays, xw)
+	damage_all()
+}
+
+// An X app holds a pointer grab while one of its menus is open, but Xwayland
+// only gets events on its own surfaces, so a click on the desktop, the taskbar
+// or a Wayland window would never close the menu. While an X menu is open,
+// such a press goes to the menu's surface instead: X delivers it to the
+// grabbing app outside the menu, and the app closes the menu, as on an X
+// desktop. Returns that surface, or nil (no menu open, or the press is on an
+// Xwayland surface, which X routes itself). Tooltips are not menus.
+xwm_menu_outside_click :: proc() -> ^Surface {
+	menu: ^Surface
+	for i := len(srv.overlays) - 1; i >= 0 && menu == nil; i -= 1 {
+		if xw, is_x11 := srv.overlays[i].(^X11_Window); is_x11 && xwm_is_menu(xw) {
+			menu = overlay_surface(xw)
+		}
+	}
+	if menu == nil {
+		return nil
+	}
+	if under := surface_root(surface_at(seat.px, seat.py)); under != nil && under.role == .Xwayland {
+		return nil
+	}
+	return menu
+}
+
+xwm_is_menu :: proc(xw: ^X11_Window) -> bool {
+	A := &xwin.atoms
+	switch xw.window_type {
+	case A[._NET_WM_WINDOW_TYPE_MENU], A[._NET_WM_WINDOW_TYPE_DROPDOWN_MENU],
+	     A[._NET_WM_WINDOW_TYPE_POPUP_MENU], A[._NET_WM_WINDOW_TYPE_COMBO]:
+		return xw.window_type != x11.NONE
+	}
+	return false
+}
+
+xwm_overlay_hide :: proc(xw: ^X11_Window) {
+	if !xw.in_overlays {
+		return
+	}
+	xw.in_overlays = false
+	for o, i in srv.overlays {
+		if v, is_x11 := o.(^X11_Window); is_x11 && v == xw {
+			ordered_remove(&srv.overlays, i)
+			break
+		}
+	}
+	damage_all()
 }
 
 // From xwayland_surface_commit: the first content commit shows the window, a
@@ -638,11 +704,17 @@ xwm_window_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 	case x11.Map_Notify_Event:
 		if xw := xwm_find(e.window); xw != nil {
 			xw.override_redirect = e.override_redirect
+			if xw.override_redirect && xw.window == nil {
+				xwm_overlay_show(xw)
+				// Menus are told apart from tooltips by their type.
+				xwm_fetch_property(xw.xid, xwm.atoms[._NET_WM_WINDOW_TYPE], false)
+			}
 		}
 	case x11.Unmap_Notify_Event:
 		// Real ones come from the root (SubstructureNotify); a withdrawing
 		// client also sends a synthetic one (ICCCM 4.1.4).
 		if xw := xwm_find(e.window); xw != nil {
+			xwm_overlay_hide(xw)
 			if xw.surface != nil {
 				xw.surface.xwl_window = nil
 				xw.surface = nil
@@ -655,6 +727,7 @@ xwm_window_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 			if xw.xid != e.window {
 				continue
 			}
+			xwm_overlay_hide(xw)
 			if xw.surface != nil {
 				xw.surface.xwl_window = nil
 				xw.surface = nil
@@ -669,6 +742,9 @@ xwm_window_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 		if xw := xwm_find(e.window); xw != nil && xw.window == nil && !ev.sent {
 			xw.x, xw.y = int(e.x), int(e.y)
 			xw.width, xw.height = int(e.width), int(e.height)
+			if xw.in_overlays {
+				damage_all() // a menu moved or resized itself
+			}
 		}
 	case x11.Configure_Request_Event:
 		xwm_configure_request(conn, e)

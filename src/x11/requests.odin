@@ -467,6 +467,52 @@ set_input_focus :: proc(conn: ^Connection, focus: Window, revert_to := REVERT_TO
 	return req_end(conn, start, false)
 }
 
+Grab_Pointer_Callback :: #type proc(conn: ^Connection, status: u8, err: ^Error, data: rawptr)
+
+// Actively grab the pointer (menus do this while open). `cb` gets the
+// GRAB_STATUS_* of the reply; nil ignores it.
+grab_pointer :: proc(
+	conn: ^Connection,
+	grab_window: Window,
+	owner_events: bool,
+	event_mask: u16,
+	cb: Grab_Pointer_Callback = nil,
+	data: rawptr = nil,
+	pointer_mode := GRAB_MODE_ASYNC,
+	keyboard_mode := GRAB_MODE_ASYNC,
+	confine_to: Window = NONE,
+	cursor: u32 = 0,
+	time := CURRENT_TIME,
+) -> u64 {
+	b := &conn.out_buf
+	start := req_begin(conn, OP_GRAB_POINTER, owner_events ? 1 : 0)
+	put_u32(b, grab_window)
+	put_u16(b, event_mask)
+	put_u8(b, pointer_mode)
+	put_u8(b, keyboard_mode)
+	put_u32(b, confine_to)
+	put_u32(b, cursor)
+	put_u32(b, time)
+	seq := req_end(conn, start, true)
+	expect_reply(conn, seq, decode_grab_pointer, rawptr(cb), data)
+	return seq
+}
+
+@(private)
+decode_grab_pointer :: proc(conn: ^Connection, r: []u8, err: ^Error, cb: rawptr, data: rawptr) {
+	status: u8
+	if r != nil {
+		status = r[1]
+	}
+	(Grab_Pointer_Callback)(cb)(conn, status, err, data)
+}
+
+ungrab_pointer :: proc(conn: ^Connection, time := CURRENT_TIME) -> u64 {
+	start := req_begin(conn, OP_UNGRAB_POINTER)
+	put_u32(&conn.out_buf, time)
+	return req_end(conn, start, false)
+}
+
 Get_Input_Focus_Callback :: #type proc(conn: ^Connection, focus: Window, revert_to: u8, err: ^Error, data: rawptr)
 
 // Also the cheapest request with a reply: use it as a sync point.

@@ -29,10 +29,14 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
 - **X11 apps need `--xwayland`** (work in progress, see [USAGE.md](USAGE.md#x11-apps-xwayland)).
   Without it, X11-only apps don't run; most toolkits pick Wayland automatically because
   `DISPLAY` is unset and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set. With it,
-  X11 windows are managed like Wayland windows (xterm and the X test client are tested), but:
-  menus, tooltips and other override-redirect windows are not drawn yet; fullscreen requests (`_NET_WM_STATE_FULLSCREEN`) are
-  ignored, like on Wayland; positions requested by the app are ignored (cascade placement); a
-  window that hides itself and shows again gets a new window id. Xwayland's `xkbcomp` prints
+  X11 windows are managed like Wayland windows, and menus, tooltips and dropdowns are drawn
+  (xterm, gtk3-widget-factory with `x11: true` and the X test client are tested), but:
+  fullscreen requests (`_NET_WM_STATE_FULLSCREEN`) are ignored, like on Wayland; positions
+  requested by the app are ignored (cascade placement); a window that hides itself and shows
+  again gets a new window id; an X app may open a window larger than the screen (X has no
+  equivalent of the size bounds Wayland apps get). While an X menu is open, a click outside
+  the app's windows only closes the menu (menus are recognized by `_NET_WM_WINDOW_TYPE`; a
+  menu without a type, like xterm's, closes on button release anyway). Xwayland's `xkbcomp` prints
   warnings about our keymap (shown with `--debug`); they are harmless.
 - **X11 clipboard**: only `CLIPBOARD` is shared between X and Wayland apps. `PRIMARY`
   (select, then middle-click) stays inside X, because Wayland has no primary selection here.

@@ -41,9 +41,10 @@ Window :: struct {
 }
 
 // Surfaces drawn above windows and the taskbar, topmost last. Only xdg popups
-// so far; X11 override-redirect windows will be added (milestone 9.8).
+// and X11 override-redirect windows (menus, tooltips, dropdowns).
 Overlay :: union {
 	^Popup,
+	^X11_Window, // override-redirect, while mapped
 }
 
 window_xdg :: proc(w: ^Window) -> ^Xdg_Toplevel {
@@ -144,6 +145,10 @@ overlay_surface :: proc(o: Overlay) -> ^Surface {
 		if v.mapped && v.xdg != nil {
 			return v.xdg.surface
 		}
+	case ^X11_Window:
+		if v.surface != nil && v.surface.has_content {
+			return v.surface
+		}
 	}
 	return nil
 }
@@ -160,9 +165,13 @@ surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
 	if s.xdg != nil {
 		return xdg_surface_screen_pos(s.xdg)
 	}
-	if s.xwl_window != nil && s.xwl_window.window != nil {
-		w := s.xwl_window.window
-		return w.x, w.y, w.mapped
+	if xw := s.xwl_window; xw != nil {
+		if xw.window != nil {
+			return xw.window.x, xw.window.y, xw.window.mapped
+		}
+		if xw.in_overlays {
+			return xw.x, xw.y, true // override-redirect: its own X position
+		}
 	}
 	return 0, 0, false
 }

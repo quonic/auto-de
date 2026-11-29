@@ -178,6 +178,8 @@ OP_SET_SELECTION_OWNER      :: u8(22)
 OP_GET_SELECTION_OWNER      :: u8(23)
 OP_CONVERT_SELECTION        :: u8(24)
 OP_SEND_EVENT               :: u8(25)
+OP_GRAB_POINTER             :: u8(26)
+OP_UNGRAB_POINTER           :: u8(27)
 OP_GRAB_SERVER              :: u8(36)
 OP_UNGRAB_SERVER            :: u8(37)
 OP_SET_INPUT_FOCUS          :: u8(42)
@@ -310,3 +312,8 @@ MOTIF_HINT_STATUS      :: u32(1 << 3)
 MOTIF_DECOR_ALL        :: u32(1 << 0)
 MOTIF_DECOR_BORDER     :: u32(1 << 1)
 MOTIF_DECOR_TITLE      :: u32(1 << 3)
+
+// GrabPointer
+GRAB_MODE_SYNC  :: u8(0)
+GRAB_MODE_ASYNC :: u8(1)
+GRAB_STATUS_SUCCESS :: u8(0) // also: 1 AlreadyGrabbed, 2 InvalidTime, 3 NotViewable, 4 Frozen

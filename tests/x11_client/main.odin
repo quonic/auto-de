@@ -4,7 +4,7 @@
 //
 //   x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]
 //              [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]
-//              [--drag-move] [--override-redirect X,Y]
+//              [--drag-move] [--override-redirect X,Y [--popup-menu]]
 //              [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
@@ -14,6 +14,9 @@
 //                        (_NET_WM_MOVERESIZE, like a client-side title bar)
 //   --override-redirect: after the main window maps, open a 120x80 override-redirect
 //                        popup at root position X,Y (events printed with a "popup_" prefix)
+//   --popup-menu:        make that popup a menu: _NET_WM_WINDOW_TYPE_POPUP_MENU, a pointer
+//                        grab while it is open, and a press outside it prints
+//                        "popup_dismissed" and closes it
 //   --set-clipboard:     own CLIPBOARD with TEXT (TARGETS, UTF8_STRING, STRING, TEXT; INCR
 //                        when TEXT does not fit in one request)
 //   --set-clipboard-file: the same with the contents of PATH (argv caps one argument at
@@ -28,6 +31,7 @@ package x11_client
 
 import "base:intrinsics"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -48,6 +52,8 @@ Atom_Id :: enum {
 	TIMESTAMP,
 	TEXT,
 	INCR,
+	_NET_WM_WINDOW_TYPE,
+	_NET_WM_WINDOW_TYPE_POPUP_MENU,
 	_AUTODE_CLIP,      // where --get-clipboard receives the selection
 	_AUTODE_TIMESTAMP, // zero-length append to get a server timestamp
 }
@@ -94,6 +100,7 @@ App :: struct {
 	mapped_once:    bool,
 	// --override-redirect
 	popup_wanted:   bool,
+	popup_menu:     bool, // --popup-menu: the popup's _NET_WM_WINDOW_TYPE is POPUP_MENU
 	popup_x:        int,
 	popup_y:        int,
 	popup:          x11.Window,
@@ -278,6 +285,10 @@ create_popup :: proc() {
 			{x11.CW_OVERRIDE_REDIRECT, 1},
 			{x11.CW_EVENT_MASK, mask},
 		))
+	if app.popup_menu {
+		menu := []u32{u32(atom(._NET_WM_WINDOW_TYPE_POPUP_MENU))}
+		x11.change_property(conn, x11.PROP_MODE_REPLACE, app.popup, atom(._NET_WM_WINDOW_TYPE), x11.ATOM_ATOM, 32, mem.slice_to_bytes(menu))
+	}
 	x11.map_window(conn, app.popup)
 }
 
@@ -363,6 +374,14 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 	case x11.Key_Release_Event:
 		emit("key %d released keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
 	case x11.Button_Press_Event:
+		if app.popup_menu && e.event == app.popup && app.popup != 0 &&
+		   (e.event_x < 0 || e.event_y < 0 || int(e.event_x) >= POPUP_W || int(e.event_y) >= POPUP_H) {
+			// Outside the menu while it holds the grab: close it, like a real menu.
+			emit("popup_dismissed %d %d", e.root_x, e.root_y)
+			x11.ungrab_pointer(app.conn)
+			x11.unmap_window(app.conn, app.popup)
+			break
+		}
 		emit("%sbutton %d pressed %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
 		if app.drag_move && e.detail == 1 && e.event == app.win {
 			MOVERESIZE_MOVE :: 8
@@ -403,6 +422,14 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 		}
 	case x11.Map_Notify_Event:
 		emit("%smap", prefix(e.window))
+		if app.popup_menu && e.window == app.popup && app.popup != 0 {
+			// Menus grab the pointer while open (owner_events: clicks in our own
+			// windows arrive normally, all others come to the menu).
+			mask := u16(x11.EVENT_MASK_BUTTON_PRESS | x11.EVENT_MASK_BUTTON_RELEASE)
+			x11.grab_pointer(app.conn, app.popup, true, mask, proc(conn: ^x11.Connection, status: u8, err: ^x11.Error, data: rawptr) {
+				emit("popup_grab %d", err != nil ? -1 : int(status))
+			})
+		}
 		if e.window == app.win && !app.mapped_once {
 			app.mapped_once = true
 			emit("ready")
@@ -669,7 +696,7 @@ latin1 :: proc(s: string, allocator := context.temp_allocator) -> string {
 usage :: proc() -> ! {
 	fmt.eprintln("usage: x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]")
 	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]")
-	fmt.eprintln("                  [--drag-move] [--override-redirect X,Y]")
+	fmt.eprintln("                  [--drag-move] [--override-redirect X,Y [--popup-menu]]")
 	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]")
 	os.exit(2)
 }
@@ -734,6 +761,8 @@ main :: proc() {
 			i += 1
 			app.popup_x, app.popup_y, ok = parse_pair(args[i], ",")
 			app.popup_wanted = ok
+		case arg == "--popup-menu":
+			app.popup_menu = true
 		case arg == "--set-clipboard" && has_value:
 			i += 1
 			app.set_clipboard = true
