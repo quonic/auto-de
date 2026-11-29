@@ -41,7 +41,7 @@ Requires the Odin compiler (`dev-2026-11` or later) as `odin` in `PATH`, or set 
 Linux only.
 
 ```sh
-./build.sh          # build/autode and build/test_client (debug build)
+./build.sh          # build/autode, build/test_client and build/x11_client (debug build)
 ./build.sh test     # unit tests, integration tests (golden screenshots), MCP smoke test
 ./build.sh gen      # regenerate src/wl/proto_*.odin from protocols/*.xml
 ./build.sh all      # gen + build + test
@@ -77,6 +77,7 @@ Linux only.
 | `assets/keymap_us.xkb` | Static US keymap, sent to clients through a memfd |
 | `tests/wl`, `tests/render`, `tests/server` | `odin test` unit tests |
 | `tests/test_client/` | Minimal Wayland client. Prints the input events it receives to stdout |
+| `tests/x11_client/` | Minimal X11 client on `src/x11` (for Xwayland tests): test pattern, override-redirect popup, CLIPBOARD owner/reader with INCR. Prints its events to stdout like `test_client` |
 | `tests/run_integration.sh`, `tests/golden/` | Scripted end-to-end tests and golden screenshots |
 | `tests/mcp_smoke.py` | Drives `autode mcp` over stdio |
 

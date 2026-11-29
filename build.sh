@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Auto DE build script.
 #   ./build.sh gen     regenerate protocol bindings (src/wl/proto_*.odin)
-#   ./build.sh build   build build/autode (default)
+#   ./build.sh build   build build/autode, build/test_client and build/x11_client (default)
 #   ./build.sh test    run unit tests
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -32,6 +32,7 @@ build() {
 	"$ODIN" check src/x11 -no-entry-point "${FLAGS[@]}"
 	"$ODIN" build src -out:build/autode "${FLAGS[@]}" -debug
 	"$ODIN" build tests/test_client -out:build/test_client "${FLAGS[@]}" -debug
+	"$ODIN" build tests/x11_client -out:build/x11_client "${FLAGS[@]}" -debug
 }
 
 test() {
