@@ -97,7 +97,7 @@ window_info :: proc(w: ^Window, z: int) -> Window_Info {
 		id          = w.id,
 		title       = w.title,
 		app_id      = w.app_id,
-		pid         = w.client.pid,
+		pid         = window_pid(w),
 		x           = f.x,
 		y           = f.y,
 		width       = f.w,

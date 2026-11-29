@@ -12,6 +12,123 @@ TITLE_H :: 18  // title bar height
 
 cascade_index: int
 
+// Protocol side of a managed window. Only xdg_toplevel exists so far; an
+// X11 (Xwayland) backend will be added. Code outside the backend files uses
+// the window_* procedures below instead of switching on this.
+Window_Backend :: union {
+	^Xdg_Toplevel,
+}
+
+Window :: struct {
+	id:          u32,
+	backend:     Window_Backend,
+	title:       string,
+	app_id:      string,
+	x, y:        int, // screen position of the window geometry origin
+	mapped:      bool,
+	placed:      bool,
+	activated:   bool,
+	maximized:   bool,
+	fullscreen:  bool,
+	minimized:   bool,
+	req_w:       int, // size we asked the client for (0 = client decides)
+	req_h:       int,
+	min_w, min_h, max_w, max_h: int,
+	ssd:         bool, // we draw the frame (server-side decorations)
+	resizing:    bool,
+	restore:     render.Rect, // content rect before maximize
+}
+
+// Surfaces drawn above windows and the taskbar, topmost last. Only xdg popups
+// so far; X11 override-redirect windows will be added.
+Overlay :: union {
+	^Popup,
+}
+
+window_xdg :: proc(w: ^Window) -> ^Xdg_Toplevel {
+	t, _ := w.backend.(^Xdg_Toplevel)
+	return t
+}
+
+// The window's main surface, or nil if it has none (yet or any more).
+window_surface :: proc(w: ^Window) -> ^Surface {
+	switch b in w.backend {
+	case ^Xdg_Toplevel:
+		if b.xdg != nil {
+			return b.xdg.surface
+		}
+	}
+	return nil
+}
+
+// Window geometry within the main surface (CSD shadows are outside it).
+window_geometry :: proc(w: ^Window) -> render.Rect {
+	switch b in w.backend {
+	case ^Xdg_Toplevel:
+		if b.xdg != nil {
+			return xdg_geometry(b.xdg)
+		}
+	}
+	return {}
+}
+
+// Send the current state (size request, activated, maximized, ...) to the client.
+window_configure :: proc(w: ^Window) {
+	switch _ in w.backend {
+	case ^Xdg_Toplevel:
+		toplevel_send_configure(w)
+	}
+}
+
+// Ask the client to close the window.
+window_close :: proc(w: ^Window) {
+	switch b in w.backend {
+	case ^Xdg_Toplevel:
+		wl.xdg_toplevel_send_close(b.toplevel)
+	}
+}
+
+window_pid :: proc(w: ^Window) -> i32 {
+	switch b in w.backend {
+	case ^Xdg_Toplevel:
+		return b.client.pid
+	}
+	return 0
+}
+
+// Move the window geometry origin to a screen position. Every move goes
+// through here, so backends with a real position (X11) can follow.
+window_set_position :: proc(w: ^Window, x, y: int) {
+	w.x = x
+	w.y = y
+}
+
+// The visible surface of an overlay, or nil if it is not shown.
+overlay_surface :: proc(o: Overlay) -> ^Surface {
+	switch v in o {
+	case ^Popup:
+		if v.mapped && v.xdg != nil {
+			return v.xdg.surface
+		}
+	}
+	return nil
+}
+
+// Screen position where a surface's buffer is drawn.
+surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
+	if s.sub != nil {
+		if s.sub.parent == nil {
+			return 0, 0, false
+		}
+		px, py, ok := surface_screen_pos(s.sub.parent)
+		return px + s.sub.x, py + s.sub.y, ok
+	}
+	if s.xdg != nil {
+		return xdg_surface_screen_pos(s.xdg)
+	}
+	return 0, 0, false
+}
+
 work_area :: proc() -> render.Rect {
 	return {0, 0, srv.width, srv.height - TASKBAR_HEIGHT}
 }
@@ -29,7 +146,7 @@ decor_insets :: proc(w: ^Window) -> Insets {
 }
 
 window_content_rect :: proc(w: ^Window) -> render.Rect {
-	g := w.xdg != nil ? xdg_geometry(w.xdg) : render.Rect{}
+	g := window_geometry(w)
 	return {w.x, w.y, g.w, g.h}
 }
 
@@ -40,7 +157,7 @@ window_frame_rect :: proc(w: ^Window) -> render.Rect {
 }
 
 window_visible :: proc(w: ^Window) -> bool {
-	return w.mapped && !w.minimized && w.xdg != nil && w.xdg.surface != nil
+	return w.mapped && !w.minimized && window_surface(w) != nil
 }
 
 window_map :: proc(w: ^Window) {
@@ -48,7 +165,7 @@ window_map :: proc(w: ^Window) {
 	if !w.placed {
 		// Deterministic cascade of the outer frame.
 		w.placed = true
-		g := xdg_geometry(w.xdg)
+		g := window_geometry(w)
 		ins := decor_insets(w)
 		fw := g.w + ins.l + ins.r
 		fh := g.h + ins.t + ins.b
@@ -65,14 +182,13 @@ window_map :: proc(w: ^Window) {
 			x = wa.x
 			y = wa.y
 		}
-		w.x = x + ins.l
-		w.y = y + ins.t
+		window_set_position(w, x + ins.l, y + ins.t)
 	}
 	// Tell the client which output it is on.
-	if w.xdg != nil && w.xdg.surface != nil {
+	if s := window_surface(w); s != nil {
 		for o in srv.outputs {
-			if o.conn == w.toplevel.conn {
-				wl.wl_surface_send_enter(w.xdg.surface.obj, o)
+			if o.conn == s.obj.conn {
+				wl.wl_surface_send_enter(s.obj, o)
 			}
 		}
 	}
@@ -111,14 +227,14 @@ window_focus :: proc(w: ^Window) {
 	prev := focused_window()
 	if prev != nil && prev != w {
 		prev.activated = false
-		toplevel_send_configure(prev)
+		window_configure(prev)
 	}
 	if w != nil {
 		w.minimized = false
 		window_raise(w)
 		if !w.activated {
 			w.activated = true
-			toplevel_send_configure(w)
+			window_configure(w)
 		}
 	}
 	update_keyboard_focus()
@@ -144,7 +260,7 @@ srv_focus_lost :: proc() {
 	for w in srv.windows {
 		if w.activated {
 			w.activated = false
-			toplevel_send_configure(w)
+			window_configure(w)
 		}
 	}
 	keyboard_set_focus(nil)
@@ -152,7 +268,7 @@ srv_focus_lost :: proc() {
 
 window_set_maximized :: proc(w: ^Window, maximized: bool) {
 	if w.maximized == maximized {
-		toplevel_send_configure(w) // must always reply
+		window_configure(w) // must always reply
 		return
 	}
 	w.maximized = maximized
@@ -163,13 +279,11 @@ window_set_maximized :: proc(w: ^Window, maximized: bool) {
 		w.req_w = wa.w - ins.l - ins.r
 		w.req_h = wa.h - ins.t - ins.b
 		if w.placed {
-			w.x = wa.x + ins.l
-			w.y = wa.y + ins.t
+			window_set_position(w, wa.x + ins.l, wa.y + ins.t)
 		}
 	} else {
 		if w.restore.w > 0 {
-			w.x = w.restore.x
-			w.y = w.restore.y
+			window_set_position(w, w.restore.x, w.restore.y)
 			w.req_w = w.restore.w
 			w.req_h = w.restore.h
 		} else {
@@ -177,7 +291,7 @@ window_set_maximized :: proc(w: ^Window, maximized: bool) {
 			w.req_h = 0
 		}
 	}
-	toplevel_send_configure(w)
+	window_configure(w)
 	damage_all()
 }
 
@@ -248,18 +362,19 @@ render_frame :: proc() {
 		if w.ssd {
 			shell_draw_frame(w)
 		}
-		s := w.xdg.surface
+		s := window_surface(w)
 		x, y, _ := surface_screen_pos(s)
 		draw_surface_tree(fb, s, x, y, full)
 	}
 	shell_draw_taskbar()
-	for p in srv.popups {
-		if !p.mapped || p.xdg == nil || p.xdg.surface == nil {
+	for o in srv.overlays {
+		s := overlay_surface(o)
+		if s == nil {
 			continue
 		}
-		x, y, ok := surface_screen_pos(p.xdg.surface)
+		x, y, ok := surface_screen_pos(s)
 		if ok {
-			draw_surface_tree(fb, p.xdg.surface, x, y, full)
+			draw_surface_tree(fb, s, x, y, full)
 		}
 	}
 	shell_draw_start_menu()

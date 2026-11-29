@@ -25,27 +25,13 @@ Xdg_Surface :: struct {
 	acked:           bool, // client acked at least one configure
 }
 
-Window :: struct {
-	id:          u32,
-	xdg:         ^Xdg_Surface,
-	toplevel:    ^wl.Object,
-	client:      ^Client,
-	title:       string,
-	app_id:      string,
-	x, y:        int, // screen position of the window geometry origin
-	mapped:      bool,
-	placed:      bool,
-	activated:   bool,
-	maximized:   bool,
-	fullscreen:  bool,
-	minimized:   bool,
-	req_w:       int, // size we asked the client for (0 = client decides)
-	req_h:       int,
-	min_w, min_h, max_w, max_h: int,
-	ssd:         bool, // server-side decorations (xdg-decoration negotiated)
-	decoration:  ^wl.Object,
-	resizing:    bool,
-	restore:     render.Rect, // content rect before maximize
+// Window backend for xdg_toplevel. The xdg_toplevel object's data is the ^Window.
+Xdg_Toplevel :: struct {
+	window:     ^Window,
+	xdg:        ^Xdg_Surface, // nil once the xdg_surface is destroyed
+	toplevel:   ^wl.Object,
+	client:     ^Client,
+	decoration: ^wl.Object, // zxdg_toplevel_decoration_v1, if any
 }
 
 Positioner :: struct {
@@ -145,14 +131,16 @@ xdg_surface_destroyed :: proc(obj: ^wl.Object) {
 		x.surface.xdg = nil
 	}
 	if x.window != nil {
-		x.window.xdg = nil
+		if t := window_xdg(x.window); t != nil {
+			t.xdg = nil
+		}
 	}
 	if x.popup != nil {
 		x.popup.xdg = nil
 	}
 	// Popups whose parent goes away lose their parent.
-	for p in srv.popups {
-		if p.parent == x {
+	for o in srv.overlays {
+		if p, is_popup := o.(^Popup); is_popup && p.parent == x {
 			p.parent = nil
 		}
 	}
@@ -171,9 +159,12 @@ xdg_surface_requests := wl.Xdg_Surface_Requests {
 		srv.next_window_id += 1
 		w := new(Window)
 		w.id = srv.next_window_id
-		w.xdg = x
-		w.toplevel = id
-		w.client = client_of(obj)
+		t := new(Xdg_Toplevel)
+		t.window = w
+		t.xdg = x
+		t.toplevel = id
+		t.client = client_of(obj)
+		w.backend = t
 		x.role = .Toplevel
 		x.window = w
 		id.data = w
@@ -198,7 +189,7 @@ xdg_surface_requests := wl.Xdg_Surface_Requests {
 		id.handlers = &popup_requests
 		id.on_destroy = popup_destroyed
 		popup_compute_position(p)
-		append(&srv.popups, p)
+		append(&srv.overlays, p)
 	},
 	set_window_geometry = proc(obj: ^wl.Object, x, y, width, height: i32) {
 		xs := (^Xdg_Surface)(obj.data)
@@ -271,9 +262,10 @@ xdg_surface_commit :: proc(x: ^Xdg_Surface) {
 
 toplevel_destroyed :: proc(obj: ^wl.Object) {
 	w := (^Window)(obj.data)
+	t := window_xdg(w)
 	was_focused := w.activated
-	if w.xdg != nil {
-		w.xdg.window = nil
+	if t.xdg != nil {
+		t.xdg.window = nil
 	}
 	for x, i in srv.windows {
 		if x == w {
@@ -282,11 +274,12 @@ toplevel_destroyed :: proc(obj: ^wl.Object) {
 		}
 	}
 	shell_window_destroyed(w)
-	if w.decoration != nil {
-		w.decoration.data = nil
+	if t.decoration != nil {
+		t.decoration.data = nil
 	}
 	delete(w.title)
 	delete(w.app_id)
+	free(t)
 	free(w)
 	if was_focused {
 		focus_topmost()
@@ -344,7 +337,8 @@ toplevel_requests := wl.Xdg_Toplevel_Requests {
 }
 
 toplevel_send_configure :: proc(w: ^Window) {
-	if w.xdg == nil {
+	t := window_xdg(w)
+	if t == nil || t.xdg == nil {
 		return
 	}
 	states: [dynamic]u32
@@ -354,14 +348,14 @@ toplevel_send_configure :: proc(w: ^Window) {
 	if w.activated { append(&states, u32(wl.Xdg_Toplevel_State.activated)) }
 	if w.resizing { append(&states, u32(wl.Xdg_Toplevel_State.resizing)) }
 	bytes := ([^]u8)(raw_data(states))[:len(states) * 4]
-	if w.toplevel.version >= 4 {
+	if t.toplevel.version >= 4 {
 		ins := decor_insets(w)
 		wa := work_area()
-		wl.xdg_toplevel_send_configure_bounds(w.toplevel, i32(wa.w - ins.l - ins.r), i32(wa.h - ins.t - ins.b))
+		wl.xdg_toplevel_send_configure_bounds(t.toplevel, i32(wa.w - ins.l - ins.r), i32(wa.h - ins.t - ins.b))
 	}
-	wl.xdg_toplevel_send_configure(w.toplevel, i32(w.req_w), i32(w.req_h), bytes)
-	w.xdg.configure_serial = next_serial()
-	wl.xdg_surface_send_configure(w.xdg.obj, w.xdg.configure_serial)
+	wl.xdg_toplevel_send_configure(t.toplevel, i32(w.req_w), i32(w.req_h), bytes)
+	t.xdg.configure_serial = next_serial()
+	wl.xdg_surface_send_configure(t.xdg.obj, t.xdg.configure_serial)
 }
 
 // ---------------------------------------------------------------------------
@@ -373,9 +367,9 @@ popup_destroyed :: proc(obj: ^wl.Object) {
 	if p.xdg != nil {
 		p.xdg.popup = nil
 	}
-	for x, i in srv.popups {
-		if x == p {
-			ordered_remove(&srv.popups, i)
+	for o, i in srv.overlays {
+		if x, is_popup := o.(^Popup); is_popup && x == p {
+			ordered_remove(&srv.overlays, i)
 			break
 		}
 	}
@@ -427,21 +421,58 @@ xdg_origin :: proc(x: ^Xdg_Surface) -> (int, int, bool) {
 	return 0, 0, false
 }
 
-// Screen position where a surface's buffer is drawn.
-surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
-	if s.sub != nil {
-		if s.sub.parent == nil {
-			return 0, 0, false
-		}
-		px, py, ok := surface_screen_pos(s.sub.parent)
-		return px + s.sub.x, py + s.sub.y, ok
-	}
-	if s.xdg == nil {
-		return 0, 0, false
-	}
-	ox, oy, ok := xdg_origin(s.xdg)
-	g := xdg_geometry(s.xdg)
+// Screen position where an xdg surface's buffer is drawn.
+xdg_surface_screen_pos :: proc(x: ^Xdg_Surface) -> (int, int, bool) {
+	ox, oy, ok := xdg_origin(x)
+	g := xdg_geometry(x)
 	return ox - g.x, oy - g.y, ok
+}
+
+// The toplevel an xdg surface belongs to (following popup parents).
+xdg_window_of :: proc(x: ^Xdg_Surface) -> ^Window {
+	x := x
+	for x != nil {
+		switch x.role {
+		case .Toplevel:
+			return x.window
+		case .Popup:
+			x = x.popup.parent
+		case .None:
+			return nil
+		}
+	}
+	return nil
+}
+
+// Topmost mapped popup with an explicit grab that belongs to w, or nil.
+xdg_grabbing_popup :: proc(w: ^Window) -> ^Surface {
+	for i := len(srv.overlays) - 1; i >= 0; i -= 1 {
+		p, is_popup := srv.overlays[i].(^Popup)
+		if is_popup && p.mapped && p.grab && p.xdg != nil && window_of_surface(p.xdg.surface) == w {
+			return p.xdg.surface
+		}
+	}
+	return nil
+}
+
+// Clicking outside the open popups dismisses them (like a menu grab).
+dismiss_popups_on_outside_click :: proc() {
+	if len(srv.overlays) == 0 {
+		return
+	}
+	target := surface_at(seat.px, seat.py)
+	if target != nil && target.xdg != nil && target.xdg.role == .Popup {
+		return
+	}
+	for i := len(srv.overlays) - 1; i >= 0; i -= 1 {
+		p, is_popup := srv.overlays[i].(^Popup)
+		if is_popup && p.mapped {
+			p.mapped = false
+			wl.xdg_popup_send_popup_done(p.obj)
+		}
+	}
+	update_keyboard_focus()
+	damage_all()
 }
 
 // Anchor/gravity values (xdg_positioner.anchor and .gravity share them)

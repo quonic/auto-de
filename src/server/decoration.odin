@@ -13,17 +13,18 @@ decoration_manager_requests := wl.Zxdg_Decoration_Manager_V1_Requests {
 	destroy = proc(obj: ^wl.Object) {},
 	get_toplevel_decoration = proc(obj: ^wl.Object, id: ^wl.Object, toplevel: ^wl.Object) {
 		w := (^Window)(toplevel.data)
-		if w.decoration != nil {
+		t := window_xdg(w)
+		if t.decoration != nil {
 			wl.post_error(obj, u32(wl.Zxdg_Toplevel_Decoration_V1_Error.already_constructed), "toplevel already has a decoration object")
 			return
 		}
-		w.decoration = id
+		t.decoration = id
 		w.ssd = true
 		id.data = w
 		id.handlers = &toplevel_decoration_requests
 		id.on_destroy = proc(obj: ^wl.Object) {
 			if w := (^Window)(obj.data); w != nil {
-				w.decoration = nil
+				window_xdg(w).decoration = nil
 				w.ssd = false
 				damage_all()
 			}
@@ -33,9 +34,10 @@ decoration_manager_requests := wl.Zxdg_Decoration_Manager_V1_Requests {
 }
 
 decoration_configure :: proc(w: ^Window) {
-	wl.zxdg_toplevel_decoration_v1_send_configure(w.decoration, u32(wl.Zxdg_Toplevel_Decoration_V1_Mode.server_side))
+	t := window_xdg(w)
+	wl.zxdg_toplevel_decoration_v1_send_configure(t.decoration, u32(wl.Zxdg_Toplevel_Decoration_V1_Mode.server_side))
 	// A decoration configure must be followed by an xdg_surface.configure.
-	if w.xdg != nil && w.xdg.configured {
+	if t.xdg != nil && t.xdg.configured {
 		toplevel_send_configure(w)
 	}
 }
