@@ -133,8 +133,6 @@ launch_app :: proc(command: []string, extra_env: []string, isolate_home := false
 		log("launch: %s not found", command[0])
 		return 0, false
 	}
-	exe_c := strings.clone_to_cstring(exe, context.temp_allocator)
-	argv := to_cstrings(command)
 	env_extra: [dynamic]string
 	env_extra.allocator = context.temp_allocator
 	home := ""
@@ -152,58 +150,199 @@ launch_app :: proc(command: []string, extra_env: []string, isolate_home := false
 			strings.concatenate({"XDG_CACHE_HOME=", h, "/.cache"}, context.temp_allocator))
 	}
 	append(&env_extra, ..extra_env)
-	envp := to_cstrings(build_env(env_extra[:]))
-	cwd_c := cwd != "" ? strings.clone_to_cstring(cwd, context.temp_allocator) : nil
 
-	out_pipe, err_pipe: [2]linux.Fd
-	if linux.pipe2(&out_pipe, {.CLOEXEC}) != .NONE {
+	res, spawned := spawn(exe, command, build_env(env_extra[:]), Spawn_Options {
+		cwd = cwd,
+		stdout = .Capture,
+		stderr = .Capture,
+		own_group = true, // so kill() reaches helpers too
+	})
+	if !spawned {
 		return 0, false
 	}
-	if linux.pipe2(&err_pipe, {.CLOEXEC}) != .NONE {
-		linux.close(out_pipe[0])
-		linux.close(out_pipe[1])
-		return 0, false
-	}
-
-	child_pid, ferr := linux.fork()
-	if ferr != .NONE {
-		for fd in ([]linux.Fd{out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1]}) {
-			linux.close(fd)
-		}
-		return 0, false
-	}
-	if child_pid == 0 {
-		// Child: only async-signal-safe syscalls from here on.
-		empty: linux.Sig_Set
-		linux.rt_sigprocmask(.SIG_SETMASK, &empty, nil)
-		dfl := linux.Sig_Action{special = .SIG_DFL}
-		linux.rt_sigaction(.SIGPIPE, &dfl, nil)
-		linux.setpgid(0, 0) // own process group, so kill() reaches helpers too
-		devnull, _ := linux.open("/dev/null", {.RDWR})
-		linux.dup2(devnull, 0)
-		linux.dup2(out_pipe[1], 1)
-		linux.dup2(err_pipe[1], 2)
-		if cwd_c != nil && linux.chdir(cwd_c) != .NONE {
-			linux.exit(126)
-		}
-		linux.execve(exe_c, argv, envp)
-		linux.exit(127)
-	}
-
-	linux.close(out_pipe[1])
-	linux.close(err_pipe[1])
 	c := new(Child)
-	c.pid = child_pid
+	c.pid = res.pid
 	c.home = home
 	c.command = make([]string, len(command))
 	for s, i in command {
 		c.command[i] = strings.clone(s)
 	}
-	stream_init(&c.stdout, c, out_pipe[0])
-	stream_init(&c.stderr, c, err_pipe[0])
+	stream_init(&c.stdout, c, res.stdout)
+	stream_init(&c.stderr, c, res.stderr)
 	append(&children, c)
-	log("launched pid %d: %v", child_pid, command)
-	return int(child_pid), true
+	log("launched pid %d: %v", res.pid, command)
+	return int(res.pid), true
+}
+
+// ---------------------------------------------------------------------------
+// spawn: fork + exec, shared by apps, system children and ffmpeg
+// ---------------------------------------------------------------------------
+
+Spawn_Stdio :: enum {
+	Null,    // /dev/null
+	Inherit, // our own fd
+	Capture, // a pipe; the read end is returned in Spawn_Result
+}
+
+// An fd that stays open across exec. target < 0 keeps its number, otherwise it
+// is dup2-ed to target (a target may be another entry's source number).
+Spawn_Fd :: struct {
+	fd:     linux.Fd,
+	target: linux.Fd,
+}
+
+Spawn_Options :: struct {
+	cwd:       string, // "" = ours
+	stdin:     Spawn_Stdio, // .Capture is treated as .Null
+	stdout:    Spawn_Stdio,
+	stderr:    Spawn_Stdio,
+	keep_fds:  []Spawn_Fd, // at most MAX_KEEP_FDS; applied after stdio, so a target of 0..2 overrides it
+	own_group: bool, // setpgid(0, 0): kill(-pid) reaches the whole tree
+}
+
+MAX_KEEP_FDS :: 16
+
+Spawn_Result :: struct {
+	pid:    linux.Pid,
+	stdout: linux.Fd, // read end (CLOEXEC, blocking) if captured, else -1
+	stderr: linux.Fd,
+}
+
+// Fork and exec exe with argv/envp. All inputs are converted before fork, so the
+// child only makes async-signal-safe syscalls. The caller reaps the pid.
+spawn :: proc(exe: string, argv: []string, envp: []string, opts: Spawn_Options) -> (res: Spawn_Result, ok: bool) {
+	exe_c := strings.clone_to_cstring(exe, context.temp_allocator)
+	argv_c := to_cstrings(argv)
+	envp_c := to_cstrings(envp)
+	cwd_c := opts.cwd != "" ? strings.clone_to_cstring(opts.cwd, context.temp_allocator) : nil
+	if len(opts.keep_fds) > MAX_KEEP_FDS {
+		return {}, false
+	}
+	// Sources are first moved above every target, so no dup2 clobbers a later source.
+	above := linux.Fd(3)
+	for k in opts.keep_fds {
+		above = max(above, k.target + 1)
+	}
+
+	pipes := [2][2]linux.Fd{{-1, -1}, {-1, -1}} // stdout, stderr
+	close_pipes :: proc(pipes: ^[2][2]linux.Fd) {
+		for &p in pipes {
+			for fd in p {
+				if fd >= 0 { linux.close(fd) }
+			}
+		}
+	}
+	modes := [2]Spawn_Stdio{opts.stdout, opts.stderr}
+	for m, i in modes {
+		if m == .Capture && linux.pipe2(&pipes[i], {.CLOEXEC}) != .NONE {
+			close_pipes(&pipes)
+			return {}, false
+		}
+	}
+
+	// Block every signal across fork, so none reaches a handler we inherited
+	// before the child resets it (a SIGTERM there would be lost).
+	all, old: linux.Sig_Set
+	for &w in all { w = ~uint(0) }
+	linux.rt_sigprocmask(.SIG_SETMASK, &all, &old)
+	pid, ferr := linux.fork()
+	if pid != 0 || ferr != .NONE {
+		linux.rt_sigprocmask(.SIG_SETMASK, &old, nil)
+	}
+	if ferr != .NONE {
+		close_pipes(&pipes)
+		return {}, false
+	}
+	if pid == 0 {
+		// Child: only async-signal-safe syscalls from here on.
+		dfl := linux.Sig_Action{special = .SIG_DFL}
+		for sig in 1 ..< 32 { // incl. SIGPIPE: we ignore it, the app should not
+			linux.rt_sigaction(linux.Signal(sig), &dfl, nil) // fails harmlessly for KILL/STOP
+		}
+		empty: linux.Sig_Set
+		linux.rt_sigprocmask(.SIG_SETMASK, &empty, nil)
+		if opts.own_group {
+			linux.setpgid(0, 0)
+		}
+		devnull, _ := linux.open("/dev/null", {.RDWR, .CLOEXEC})
+		if opts.stdin != .Inherit {
+			linux.dup2(devnull, 0)
+		}
+		for m, i in modes {
+			target := linux.Fd(i + 1)
+			switch m {
+			case .Null:    linux.dup2(devnull, target)
+			case .Capture: linux.dup2(pipes[i][1], target)
+			case .Inherit:
+			}
+		}
+		moved: [MAX_KEEP_FDS]linux.Fd
+		for k, i in opts.keep_fds {
+			moved[i] = k.fd
+			if k.target >= 0 && k.target != k.fd {
+				moved[i], _ = linux.fcntl(k.fd, linux.F_DUPFD_CLOEXEC, above)
+			}
+		}
+		for k, i in opts.keep_fds {
+			if k.target < 0 || k.target == k.fd {
+				linux.fcntl(k.fd, linux.F_SETFD, linux.Fd(0)) // clear FD_CLOEXEC
+			} else {
+				linux.dup2(moved[i], k.target) // the new fd has no FD_CLOEXEC
+			}
+		}
+		if cwd_c != nil && linux.chdir(cwd_c) != .NONE {
+			linux.exit(126)
+		}
+		linux.execve(exe_c, argv_c, envp_c)
+		linux.exit(127)
+	}
+
+	res = {pid = pid, stdout = pipes[0][0], stderr = pipes[1][0]}
+	for p in pipes {
+		if p[1] >= 0 { linux.close(p[1]) }
+	}
+	return res, true
+}
+
+// ---------------------------------------------------------------------------
+// System children: helpers the session runs itself (Xwayland). They are not
+// listed in `processes`, `kill` cannot reach them, and on_exit runs when they
+// are reaped. They are killed on session exit like apps.
+// ---------------------------------------------------------------------------
+
+System_Child :: struct {
+	pid:       linux.Pid,
+	name:      string,
+	own_group: bool,
+	on_exit:   proc(pid: linux.Pid, code: int), // code: exit status, or -signal
+}
+
+system_children: [dynamic]^System_Child
+
+spawn_system :: proc(name: string, exe: string, argv: []string, envp: []string, opts: Spawn_Options,
+	on_exit: proc(pid: linux.Pid, code: int) = nil) -> (pid: linux.Pid, ok: bool) {
+	o := opts
+	if o.stdout == .Capture { o.stdout = .Inherit } // nobody would read the pipe
+	if o.stderr == .Capture { o.stderr = .Inherit }
+	res, spawned := spawn(exe, argv, envp, o)
+	if !spawned {
+		log("%s: spawn %s failed", name, exe)
+		return 0, false
+	}
+	sc := new(System_Child)
+	sc^ = {pid = res.pid, name = strings.clone(name), own_group = o.own_group, on_exit = on_exit}
+	append(&system_children, sc)
+	log("started %s (pid %d)", name, res.pid)
+	return res.pid, true
+}
+
+find_system_child :: proc(pid: linux.Pid) -> (int, ^System_Child) {
+	for sc, i in system_children {
+		if sc.pid == pid {
+			return i, sc
+		}
+	}
+	return -1, nil
 }
 
 stream_init :: proc(s: ^Output_Stream, c: ^Child, fd: linux.Fd) {
@@ -266,6 +405,14 @@ reap_children :: proc() {
 			c.exited = true
 			c.exit_code = code
 			log("pid %d exited (%d)", pid, c.exit_code)
+		} else if i, sc := find_system_child(pid); sc != nil {
+			ordered_remove(&system_children, i)
+			log("%s (pid %d) exited (%d)", sc.name, pid, code)
+			if sc.on_exit != nil {
+				sc.on_exit(pid, code)
+			}
+			delete(sc.name)
+			free(sc)
 		} else {
 			record_child_exited(pid, code)
 		}
@@ -279,5 +426,8 @@ kill_children :: proc() {
 		}
 		stream_close(&c.stdout)
 		stream_close(&c.stderr)
+	}
+	for sc in system_children {
+		linux.kill(sc.own_group ? -sc.pid : sc.pid, .SIGTERM)
 	}
 }

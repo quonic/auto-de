@@ -156,35 +156,26 @@ start_ffmpeg :: proc() -> bool {
 		"-pix_fmt", "yuv420p",
 		rec.path,
 	}
-	argv := to_cstrings(args)
 	environ, _ := os.environ(context.temp_allocator)
-	envp := to_cstrings(environ)
-	exe_c := strings.clone_to_cstring(exe, context.temp_allocator)
 	pipe: [2]linux.Fd
 	if linux.pipe2(&pipe, {.CLOEXEC}) != .NONE {
 		return false
 	}
-	pid, err := linux.fork()
-	if err != .NONE {
+	res, spawned := spawn(exe, args, environ, Spawn_Options {
+		stderr = .Inherit,
+		keep_fds = {{fd = pipe[0], target = 0}}, // frames arrive on stdin
+	})
+	if !spawned {
 		linux.close(pipe[0])
 		linux.close(pipe[1])
 		return false
-	}
-	if pid == 0 {
-		empty: linux.Sig_Set
-		linux.rt_sigprocmask(.SIG_SETMASK, &empty, nil)
-		linux.dup2(pipe[0], 0)
-		devnull, _ := linux.open("/dev/null", {.RDWR})
-		linux.dup2(devnull, 1)
-		linux.execve(exe_c, argv, envp)
-		linux.exit(127)
 	}
 	linux.close(pipe[0])
 	// Larger pipe buffer: fewer stalls while ffmpeg encodes.
 	linux.fcntl(pipe[1], linux.F_SETPIPE_SZ, 1 << 20)
 	flags, _ := linux.fcntl(pipe[1], linux.F_GETFL)
 	linux.fcntl(pipe[1], linux.F_SETFL, flags + {.NONBLOCK})
-	rec.ffmpeg_pid = pid
+	rec.ffmpeg_pid = res.pid
 	rec.out = Watch{fd = pipe[1], callback = on_record_writable}
 	loop_add(&srv.loop, &rec.out, {})
 	return true
