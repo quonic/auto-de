@@ -1,6 +1,7 @@
 # Auto DE — Project Plan
 
-> Status (2026-11-19): milestones 1–8 implemented. See README.md and docs/COMPATIBILITY.md.
+> Status (2026-11-29): milestones 1–8 implemented. Milestone 9 (Xwayland) is planned, see
+> [Milestone 9](#milestone-9-xwayland). See README.md and docs/COMPATIBILITY.md.
 
 ## Context
 
@@ -22,7 +23,7 @@ Repo today: only `README.md`.
   - **Zero-dependency dmabuf approach:** advertise only `DRM_FORMAT_MOD_LINEAR` (ARGB8888/XRGB8888/ABGR8888/XBGR8888) through linux-dmabuf v4 feedback, with main_device = `/dev/dri/renderD128` (its `dev_t` comes from `stat`).
   - Composite by `mmap`ing the dmabuf fd and bracketing reads with `DMA_BUF_IOCTL_SYNC`, which also waits on implicit fences. No GBM/EGL.
   - Fallback for tiled-only drivers is out of scope: those clients can use `LIBGL_ALWAYS_SOFTWARE=1`, where Mesa's swrast renders through wl_shm.
-- **Out of scope for v1:** Xwayland, DRM/KMS on real hardware, multi-output, HiDPI/fractional scale, AT-SPI accessibility trees, IME/text-input.
+- **Out of scope for v1:** Xwayland (now milestone 9), DRM/KMS on real hardware, multi-output, HiDPI/fractional scale, AT-SPI accessibility trees, IME/text-input.
 
 ## Architecture
 
@@ -144,6 +145,8 @@ tests/       unit (odin test) + integration (golden screenshots)
 7. **Recording + nested backend** (host xdg_toplevel showing our framebuffer; forwards host input when `--interactive`).
 8. **GPU + compat:** linux-dmabuf v4 (linear/mmap), viewporter, cursor-shape, single-pixel-buffer, subsurfaces hardening. Compatibility matrix with installed apps: gtk3-demo (GTK3), kwrite/kate/konsole (Qt6), alacritty/kitty (EGL → dmabuf), firefox, chromium-browser.
 
+9. **Xwayland:** X11 apps through a rootless Xwayland child process, with autode as the X11 window manager. See [Milestone 9](#milestone-9-xwayland).
+
 Each milestone ends with a working, testable binary. Milestones 1–4 are the critical path; 5–8 can be reordered.
 
 ## Verification
@@ -157,3 +160,209 @@ Each milestone ends with a working, testable binary. Milestones 1–4 are the cr
 - **Compat:** per app in the matrix: launch → `wait_for_window` → `type_text` → screenshot. Check visually and in `get_state`. Run alacritty/kitty to confirm the dmabuf path.
 - **Agent end-to-end:** register `autode mcp` in Claude Code (`claude mcp add autode -- /path/autode mcp`), then ask the agent to open kwrite, type a sentence, and screenshot it.
 - **Nested:** `autode run --nested` inside the user's current desktop and watch a test run live. `record_start/stop` produces a playable mp4.
+
+## Milestone 9: Xwayland
+
+Goal: X11-only apps (and toolkits forced to X11) run in a session and can be driven, inspected
+and screenshotted like Wayland apps.
+
+### How it works
+
+Xwayland is an external binary, started as a child process (like ffmpeg). It is never linked.
+autode becomes its X11 window manager (the "XWM"). The X11 protocol code is pure Odin, the same
+as the Wayland side.
+
+```
+autode ──WAYLAND_SOCKET socketpair──► Xwayland -rootless -shm -wm FD -listenfd FD -displayfd FD
+autode ◄──X11 protocol on the -wm fd── (XWM: our window manager connection)
+X apps ──/tmp/.X11-unix/XN──────────► Xwayland   (DISPLAY=:N)
+```
+
+In rootless mode Xwayland makes one plain `wl_surface` (no role) per X window. The XWM gets
+the X events (MapRequest, ConfigureRequest, PropertyNotify, ...). It pairs each X window with its
+`wl_surface` through `WL_SURFACE_SERIAL` and `xwayland_surface_v1.set_serial`.
+
+### Decisions (confirmed with the user)
+
+- **Opt-in.** `autode run --xwayland` or `[session] xwayland = on`. When it is off, nothing
+  changes: `DISPLAY` stays unset. If `DISPLAY` were set, some apps that pick Wayland today
+  (Chromium, Electron) could switch to X11. When it is on, launched apps also get
+  `XDG_SESSION_TYPE=wayland`, and the compatibility matrix is run again.
+- **Lazy start.** autode listens on the X socket itself and starts Xwayland on the first X
+  connection. It passes the listen fd with `-listenfd`. Sessions that do not use X pay nothing.
+- **`-shm`, no glamor.** Xwayland sends wl_shm buffers. This fits CPU compositing and keeps
+  output deterministic. X GL apps render in software. Glamor over linear dmabuf can come later.
+- **`xwayland_shell_v1` only.** Minimum Xwayland 23.1 (Fedora 45 has 24.1.15). The legacy
+  `WL_SURFACE_ID` method is racy and is not implemented.
+- **Hand-written X11 subset** in `src/x11/` (about 40 requests and 20 events). No generator for
+  xcb-proto.
+- **The X11 client is fully asynchronous.** Replies are matched to sequence numbers and go to
+  callbacks. The XWM never waits for a reply. Xwayland can be waiting on our Wayland connection
+  at the same time, and a blocking round trip in our single thread would deadlock.
+
+### Work packages
+
+Each package is one PR. Packages 9.1 to 9.3 are refactors that must not change behavior: all
+goldens stay byte-identical. Each PR updates the docs for what it adds (CONTROL.md, USAGE.md,
+COMPATIBILITY.md, `TOOLS` in `src/mcp.odin`) and passes `./build.sh && ./build.sh test`.
+
+```
+9.1 window backends ──────────────┐
+9.2 async clipboard ──────────────┼──────────────────► 9.7 clipboard bridge
+9.3 spawn/globals/sockets ─► 9.5 Xwayland + XWM ─► 9.6 managed windows ─► 9.8 override-redirect
+9.4 src/x11 package ──────────────┘                    │                          │
+                                                       └──────────► 9.9 compat + docs ◄┘
+```
+
+9.1, 9.2, 9.3 and 9.4 do not depend on each other and can be done in parallel.
+
+#### 9.1 Window backends (refactor)
+
+`Window` assumes an xdg toplevel (`w.xdg`, `w.toplevel`, `w.client`) in about 40 places across
+wm, seat, shell, methods, decoration and nested.
+
+- [ ] Give `Window` a backend union (`Xdg_Toplevel | X11_Window`). Only the xdg variant exists for now.
+- [ ] Add `window_surface(w)` and `window_geometry(w)`. They replace `w.xdg.surface` and
+      `xdg_geometry(w.xdg)`, including in `window_content_rect`.
+- [ ] Add `window_configure(w)`. It replaces the direct calls to `toplevel_send_configure`.
+- [ ] Add `window_close(w)`. It replaces the direct calls to `xdg_toplevel_send_close`.
+- [ ] Add `window_pid(w)`. It replaces `w.client.pid` in `window_info`.
+- [ ] Add `window_set_position(w, x, y)` with a backend hook, and use it for every move
+      (cascade, `move` method, interactive move/resize, maximize/restore).
+- [ ] Add a surface role `.Xwayland` and a backend-neutral surface-to-window link. Use it in
+      `surface_screen_pos`, `window_of_surface`, click-to-focus and `update_keyboard_focus`.
+- [ ] Turn `srv.popups` into an overlay list that can also hold surfaces at absolute screen
+      positions (for X override-redirect windows). Keep drawing and hit-test order as now.
+
+Done when: no behavior change, all goldens identical, and no code outside `xdg.odin` reads
+`w.xdg` or `w.toplevel`.
+
+#### 9.2 Async clipboard writes (fixes a bug we have today)
+
+`write_all_blocking` (`data_device.odin`) puts the pipe in blocking mode. A client that does not
+read a payload larger than the pipe buffer (64 KiB) stalls the whole compositor.
+
+- [ ] Add a non-blocking pipe writer job on the epoll loop, with a timeout.
+- [ ] Give `Data_Source` a kind (Wayland client, automation, later X11) and a `send(mime, fd)` callback.
+- [ ] Integration test: `clipboard_set` with more than 64 KiB of text. A client that never reads
+      the pipe must not block `get_state`.
+
+#### 9.3 Spawn helper, per-client globals, socket helpers
+
+- [ ] Move the fork/exec core of `launch_app` into a `spawn` helper. It gets a list of fds that
+      stay open across exec (clear `CLOEXEC` in the child).
+- [ ] Add system children. They are not listed in `processes` and cannot be killed with `kill`.
+      Their exit calls a callback ("Xwayland died").
+- [ ] Add an optional filter to `Global`, so a global is advertised to one client only.
+- [ ] Add a lock-file helper based on `open_display_socket`. It picks a free X display with
+      `/tmp/.XN-lock` (pid in the standard `%10d\n` format, stale-lock check with `kill(pid, 0)`).
+      `/tmp/.X11-unix` is shared by everything on the machine.
+- [ ] Add a `bind` with a computed address length, so the abstract socket
+      `@/tmp/.X11-unix/XN` can be bound. (`linux.bind` always passes `size_of(Sock_Addr_Un)`.)
+      Use the filesystem socket if the abstract one fails; xcb falls back to it.
+
+#### 9.4 `src/x11` package
+
+- [ ] Connection setup handshake (no auth on the `-wm` fd). Parse the setup reply: root, visuals,
+      resource id base/mask.
+- [ ] Non-blocking connection with a write buffer, flushed from `after_dispatch` like Wayland clients.
+- [ ] Request encoders: InternAtom, CreateWindow, ChangeWindowAttributes, GetProperty,
+      ChangeProperty, DeleteProperty, MapWindow, UnmapWindow, ConfigureWindow, SetInputFocus,
+      SendEvent, KillClient, GetSelectionOwner, SetSelectionOwner, ConvertSelection,
+      QueryExtension, and Composite RedirectSubwindows, XFixes SelectSelectionInput.
+- [ ] Sequence tracking: a reply callback per request, errors sent to the same callback.
+- [ ] Event decoding: Create/Destroy/Map/Unmap/Configure Notify, MapRequest, ConfigureRequest,
+      PropertyNotify, ClientMessage, FocusIn, SelectionNotify/Request/Clear, XFixes SelectionNotify.
+- [ ] Atom cache, helpers to read STRING/UTF8_STRING/CARDINAL/ATOM/WINDOW properties.
+- [ ] Unit tests in `tests/x11`: encode/decode round trips, reply matching over a socketpair.
+
+#### 9.5 Xwayland startup and XWM bootstrap
+
+- [ ] Vendor `xwayland-shell-v1.xml` into `protocols/`, add it to `PROTOCOLS` in `build.sh`,
+      run `./build.sh gen`, commit the generated file.
+- [ ] `--xwayland` flag and `[session] xwayland = on`. Usage text, USAGE.md.
+- [ ] Listen on the X socket(s). On the first connection, spawn
+      `Xwayland :N -rootless -shm -wm FD -listenfd FD -displayfd FD`. Its Wayland connection is a
+      socketpair given as `WAYLAND_SOCKET`; mark that client as the Xwayland client.
+- [ ] Advertise `xwayland_shell_v1` only to the Xwayland client. Store serials from
+      `set_serial` for pairing.
+- [ ] Wait for `-displayfd` asynchronously, then connect the XWM: SubstructureRedirect and
+      SubstructureNotify on the root, Composite RedirectSubwindows (manual), the
+      `_NET_SUPPORTING_WM_CHECK` window, `_NET_SUPPORTED`.
+- [ ] Launched apps get `DISPLAY=:N` when Xwayland is enabled. `XAUTHORITY` is removed.
+- [ ] If Xwayland exits: drop its windows, log it, listen again (lazy restart). On session exit:
+      stop Xwayland, remove the socket and lock file.
+- [ ] Integration test (skipped if `Xwayland` is not installed): `--xwayland` session, an X
+      client connects, Xwayland starts, the XWM gets ready.
+
+#### 9.6 Managed X windows
+
+- [ ] `X11_Window` backend: MapRequest, ConfigureRequest (honor size, ignore position: the
+      deterministic cascade places the window), DestroyNotify, UnmapNotify.
+- [ ] Pair X window and surface by serial. The window maps only after it is paired and has a
+      committed buffer.
+- [ ] Properties: `_NET_WM_NAME`/`WM_NAME` (title), `WM_CLASS` (app_id), `_NET_WM_PID` (pid),
+      `WM_NORMAL_HINTS` (min/max size), `_MOTIF_WM_HINTS` (server frame or none),
+      `WM_TRANSIENT_FOR`, `_NET_WM_WINDOW_TYPE`, `WM_PROTOCOLS`, `WM_HINTS` (input).
+- [ ] `window_set_position` and `window_configure` send ConfigureWindow plus a synthetic
+      ConfigureNotify, so X root coordinates always match screen coordinates.
+- [ ] Focus: SetInputFocus and/or `WM_TAKE_FOCUS` (ICCCM input model), `_NET_ACTIVE_WINDOW`,
+      Wayland keyboard enter on the paired surface.
+- [ ] Close: `WM_DELETE_WINDOW` if supported, else KillClient. Minimize: `WM_STATE` Iconic.
+- [ ] Client requests: `_NET_WM_STATE` (maximize, fullscreen), `_NET_WM_MOVERESIZE` (uses the
+      existing interactive move/resize).
+- [ ] `get_state`: each window gets `backend: "wayland" | "x11"`. CONTROL.md, MCP descriptions.
+- [ ] `launch` gets `x11: true`: sets `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`,
+      `SDL_VIDEODRIVER=x11` and removes `WAYLAND_DISPLAY`. CONTROL.md, `TOOLS`, `tests/mcp_smoke.py`.
+- [ ] `tests/x11_client`: a minimal X client on `src/x11`. It sets title and class, draws a known
+      pattern with PutImage, and prints key and button events to stdout.
+- [ ] Integration tests: golden screenshot of the X client in a frame; click and `type_text`
+      events (X keycode = evdev keycode + 8); no key repeat; `close` through `WM_DELETE_WINDOW`;
+      `wait_for_window` by title and app_id; pid in `get_state`.
+
+#### 9.7 Clipboard bridge (CLIPBOARD only)
+
+PRIMARY is not bridged, because there is no primary-selection protocol on the Wayland side.
+
+- [ ] X owner to Wayland: XFixes selection events → an X11 `Data_Source` with the mapped mime
+      types → ConvertSelection on `receive` → async write to the fd.
+- [ ] Wayland owner to X: SetSelectionOwner on a hidden XWM window → on SelectionRequest, read
+      from the Wayland source through a pipe (async) → ChangeProperty + SelectionNotify.
+- [ ] `TARGETS`, and the mapping `UTF8_STRING`/`STRING`/`TEXT` ↔ `text/plain;charset=utf-8`/`text/plain`.
+- [ ] INCR transfers in both directions.
+- [ ] `clipboard_get` and `clipboard_set` work while an X app owns the selection.
+- [ ] Integration tests: X client → `clipboard_get`, `clipboard_set` → X client, X ↔ Wayland
+      test client.
+
+#### 9.8 Override-redirect windows
+
+- [ ] Override-redirect X windows (menus, tooltips, dropdowns) go into the overlay list at their
+      X position. They never take focus and get no frame or taskbar button.
+- [ ] Test: the X client opens an override-redirect window; golden screenshot; clicks reach it.
+
+#### 9.9 Compatibility and docs
+
+- [ ] Compatibility matrix: xterm, gtk3-demo with `GDK_BACKEND=x11`, a Qt app on xcb. Then run
+      the existing Wayland matrix again with `--xwayland` to confirm that no app changes backend.
+- [ ] COMPATIBILITY.md: X11 rows and known limitations (see below). Remove "No Xwayland".
+- [ ] README, USAGE.md, `.claude/skills/autode/SKILL.md`, the `MCP_INSTRUCTIONS`, and the
+      "Planned for later" list in AGENTS.md.
+
+### Known limitations to document
+
+- Clicking outside an open X menu (on the desktop or taskbar) does not close it: X pointer grabs
+  stop at the edge of Xwayland's surfaces. `zwp_xwayland_keyboard_grab` and pointer constraints
+  can come later.
+- Xwayland needs `xkbcomp` at run time to compile the keymap.
+- The first X app starts a few hundred milliseconds later, because Xwayland starts lazily.
+- No glamor: X OpenGL apps render in software.
+- No PRIMARY selection, no drag-and-drop between X and Wayland.
+
+### Done when
+
+- `autode run --xwayland` runs xterm and the X test client. They can be moved, resized,
+  focused, typed into, closed and screenshotted like Wayland windows, with byte-identical
+  screenshots between runs.
+- Copy and paste work between X apps, Wayland apps and the automation API.
+- Without `--xwayland`, the behavior and all existing goldens are unchanged.
+- `./build.sh && ./build.sh test` passes with and without Xwayland installed (X tests skip).
