@@ -192,11 +192,6 @@ Pass it with `autode run --config autode.ini`. `exec` is split on whitespace and
 
 ## X11 apps (Xwayland)
 
-> [!NOTE]
-> Work in progress (milestone 9 in [PLAN.md](PLAN.md#milestone-9-xwayland)). X11 windows are
-> shown and managed like Wayland windows, menus and tooltips are drawn, and the clipboard is
-> shared. Compatibility testing with more X apps is still to come.
-
 ```sh
 autode run --xwayland --clock 12:00 &
 # AUTODE_READY display=autode-0 control=/run/user/1000/autode-0.ctl xdisplay=:2

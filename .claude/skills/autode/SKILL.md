@@ -42,7 +42,8 @@ cat "$XDG_RUNTIME_DIR/out"   # AUTODE_READY display=autode-0 control=/tmp/ade.XX
 - If `AUTODE_READY` does not appear, read the log. `socket path too long` means that
   `XDG_RUNTIME_DIR` is too long.
 - Options: `--isolate-home` gives every app a fresh empty `HOME`. `--config file.ini` sets Start
-  menu entries. `--nested` shows the session in a window on the user's desktop.
+  menu entries. `--nested` shows the session in a window on the user's desktop. `--xwayland`
+  lets X11 apps run (see section 6). The default screen is 1920x1080; `--size WxH` changes it.
 - When you are done, run `autode ctl quit`. Always stop a session that you started.
 
 ## 2. The core loop
@@ -108,7 +109,11 @@ timeout, take a screenshot to find out why before you try again.
   and whether the process still runs. `processes` lists everything that was launched.
 - A GPU app does not start or shows nothing: launch it with
   `env={"LIBGL_ALWAYS_SOFTWARE":"1"}`. Only linear dmabufs are supported.
-- An X11-only app does not work. There is no Xwayland.
+- An X11-only app (xterm, Java, Wine, old toolkits) needs a session started with `--xwayland`
+  (the ready line then has `xdisplay=:N`). Apps get `DISPLAY` and still prefer Wayland when they
+  can; `launch` with `"x11":true` forces X11. X windows are listed with `"backend":"x11"`,
+  `app_id` is the `WM_CLASS` class (`XTerm`), and they are driven like Wayland windows. The
+  clipboard is shared (CLIPBOARD only, not PRIMARY).
 - The app shows the user's own profile or data: use `isolate_home=true`.
 - Drag-and-drop between apps, touch, tablets and multiple monitors are not supported. See
   `docs/COMPATIBILITY.md` for app-specific notes.

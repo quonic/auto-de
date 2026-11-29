@@ -1,7 +1,7 @@
 # Auto DE — Project Plan
 
-> Status (2026-11-29): milestones 1–8 implemented. Milestone 9 (Xwayland) is in progress:
-> 9.1–9.8 done, see [Milestone 9](#milestone-9-xwayland). See README.md and docs/COMPATIBILITY.md.
+> Status (2026-11-29): milestones 1–9 implemented, including Xwayland
+> ([Milestone 9](#milestone-9-xwayland)). See README.md and docs/COMPATIBILITY.md.
 
 ## Context
 
@@ -390,14 +390,20 @@ Notes (as built, `src/server/xwm_selection.odin`):
 
 #### 9.9 Compatibility and docs
 
-- [ ] Compatibility matrix: xterm, gtk3-demo with `GDK_BACKEND=x11`, a Qt app on xcb. Then run
+- [x] Compatibility matrix: xterm, gtk3-demo with `GDK_BACKEND=x11`, a Qt app on xcb. Then run
       the existing Wayland matrix again with `--xwayland` to confirm that no app changes backend.
-- [ ] COMPATIBILITY.md: X11 rows and known limitations (see below). Remove "No Xwayland".
+- [x] COMPATIBILITY.md: X11 rows and known limitations (see below). Remove "No Xwayland".
+- [x] Found while testing: a window resized right before its MapRequest (GTK dialogs, zenity)
+      was managed with its creation size (1x1), because the ConfigureNotify came after the
+      MapRequest. Pass-through ConfigureRequests now update the recorded geometry at once.
+- Not done: `_GTK_FRAME_EXTENTS` (the shadow margin of GTK client-side decorations on X11) is
+  not read, so such windows' `content` includes the shadow. Only matters for GTK apps forced
+  onto X11; documented in COMPATIBILITY.md.
 - [x] X apps can open windows larger than the screen (gtk3-widget-factory: 1366x741 on a
       1280x800 screen): Wayland apps get `configure_bounds`, X apps nothing. Decided with the
       user: no clamping (an app that does not fit, does not fit; its minimum size is respected);
       instead the default screen is now 1920x1080, where most apps fit.
-- [ ] README, USAGE.md, `.claude/skills/autode/SKILL.md`, the `MCP_INSTRUCTIONS`, and the
+- [x] README, USAGE.md, `.claude/skills/autode/SKILL.md`, the `MCP_INSTRUCTIONS`, and the
       "Planned for later" list in AGENTS.md.
 
 ### Known limitations to document

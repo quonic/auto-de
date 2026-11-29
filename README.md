@@ -23,7 +23,8 @@ JSON socket, or from an AI agent through its built-in MCP server.
 ## Features
 
 - **Real apps, real toolkits.** GTK 3, Qt 6, Firefox, Chromium, kitty and Alacritty run
-  natively over Wayland, including GPU clients through linux-dmabuf. See
+  natively over Wayland, including GPU clients through linux-dmabuf. With `--xwayland`, X11 apps
+  (xterm, Java, older toolkits) run too, as ordinary windows with a shared clipboard. See
   [compatibility](docs/COMPATIBILITY.md).
 - **Deterministic screenshots.** Bitmap font, cascaded window placement, a frozen clock and no
   key repeat. The same script gives byte-identical PNGs, so golden-image tests just work.
@@ -104,8 +105,8 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 ## Status
 
 All milestones in the [plan](docs/PLAN.md) are implemented: the Wayland core, xdg-shell, the
-desktop shell, input, the control socket, MCP, recording, the nested backend and GPU clients.
-Not supported yet: Xwayland, multiple outputs, HiDPI and input methods. See
+desktop shell, input, the control socket, MCP, recording, the nested backend, GPU clients and
+X11 apps through Xwayland. Not supported yet: multiple outputs, HiDPI and input methods. See
 [known limitations](docs/COMPATIBILITY.md#known-limitations).
 
 ## Contributing
