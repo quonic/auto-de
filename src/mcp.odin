@@ -20,7 +20,8 @@ Workflow: launch_app -> wait_for_window -> screenshot / get_state -> click / typ
 Coordinates are screen pixels (origin top-left) of the full-size screen. If you request a scaled screenshot, divide image coordinates by "scale".
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
-instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text supports ASCII.`
+instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text supports ASCII.
+X11-only apps need the server started with --xwayland (get_state.xwayland.state is then not "off"); launch_app x11=true forces an app onto X11.`
 
 Tool :: struct {
 	name:        string,

@@ -33,7 +33,7 @@ automated GUI testing. It is one binary with three subcommands:
 
 ## Planned for later
 
-- Xwayland, DRM/KMS, multiple outputs, HiDPI, IME, accessibility trees.
+- DRM/KMS, multiple outputs, HiDPI, IME, accessibility trees.
 
 ## Build and test
 

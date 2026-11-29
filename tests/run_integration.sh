@@ -538,6 +538,15 @@ PY
 	wait_output "$XG" 'close' || fail "menu owner did not close"
 	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
 
+	echo "test: an X window resized right before its map keeps that size"
+	XR=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Resized\",\"--size\",\"300x220\",\"--resize-before-map\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	RWIN=$(ctl wait_for_window title=Resized timeout_ms=5000) || fail "resize-before-map window"
+	wait_output "$XR" 'drawn 300 220' || fail "resize-before-map client did not draw at 300x220"
+	python3 -I -c "import json,sys; c=json.loads(sys.argv[1])['content']; sys.exit(0 if (c['width'], c['height']) == (300, 220) else 1)" "$RWIN" \
+		|| fail "X window resized before its map shown at the wrong size: $RWIN"
+	ctl close window_id="$(python3 -I -c "import json,sys; print(json.loads(sys.argv[1])['id'])" "$RWIN")" >/dev/null
+	wait_output "$XR" 'close' || fail "resize-before-map client did not close"
+
 	echo "test: X windows go away with Xwayland"
 	ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Second X\"]}" >/dev/null
 	SECOND=$(ctl wait_for_window title="Second X" timeout_ms=5000) || fail "second X window"

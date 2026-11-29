@@ -4,7 +4,7 @@
 //
 //   x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]
 //              [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]
-//              [--drag-move] [--override-redirect X,Y [--popup-menu]]
+//              [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]
 //              [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
@@ -14,6 +14,8 @@
 //                        (_NET_WM_MOVERESIZE, like a client-side title bar)
 //   --override-redirect: after the main window maps, open a 120x80 override-redirect
 //                        popup at root position X,Y (events printed with a "popup_" prefix)
+//   --resize-before-map: create the window at 1x1 and resize it right before mapping
+//                        (the order GTK dialogs use)
 //   --popup-menu:        make that popup a menu: _NET_WM_WINDOW_TYPE_POPUP_MENU, a pointer
 //                        grab while it is open, and a press outside it prints
 //                        "popup_dismissed" and closes it
@@ -101,6 +103,7 @@ App :: struct {
 	// --override-redirect
 	popup_wanted:   bool,
 	popup_menu:     bool, // --popup-menu: the popup's _NET_WM_WINDOW_TYPE is POPUP_MENU
+	resize_before_map: bool, // --resize-before-map: create at 1x1, resize just before mapping
 	popup_x:        int,
 	popup_y:        int,
 	popup:          x11.Window,
@@ -217,7 +220,11 @@ create_main_window :: proc() {
 		mask |= x11.EVENT_MASK_POINTER_MOTION
 	}
 	app.win = x11.generate_id(conn)
-	x11.create_window(conn, app.win, root, i16(app.pos_x), i16(app.pos_y), u16(app.width), u16(app.height),
+	initial_w, initial_h := app.width, app.height
+	if app.resize_before_map {
+		initial_w, initial_h = 1, 1
+	}
+	x11.create_window(conn, app.win, root, i16(app.pos_x), i16(app.pos_y), u16(initial_w), u16(initial_h),
 		values = x11.value_list({x11.CW_BACK_PIXEL, app.screen.black_pixel}, {x11.CW_EVENT_MASK, mask}))
 
 	utf8 := atom(.UTF8_STRING)
@@ -269,6 +276,10 @@ create_main_window :: proc() {
 		// The PropertyNotify of this empty append carries a server timestamp
 		// for SetSelectionOwner / ConvertSelection (ICCCM 2.1: no CurrentTime).
 		x11.change_property(conn, x11.PROP_MODE_APPEND, app.win, atom(._AUTODE_TIMESTAMP), x11.ATOM_STRING, 8, nil)
+	}
+	if app.resize_before_map {
+		// Like GTK dialogs (zenity): created tiny, resized right before the map.
+		x11.configure_window_geometry(conn, app.win, i32(app.pos_x), i32(app.pos_y), u32(app.width), u32(app.height))
 	}
 	x11.map_window(conn, app.win)
 }
@@ -696,7 +707,7 @@ latin1 :: proc(s: string, allocator := context.temp_allocator) -> string {
 usage :: proc() -> ! {
 	fmt.eprintln("usage: x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]")
 	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]")
-	fmt.eprintln("                  [--drag-move] [--override-redirect X,Y [--popup-menu]]")
+	fmt.eprintln("                  [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]")
 	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]")
 	os.exit(2)
 }
@@ -757,6 +768,8 @@ main :: proc() {
 			app.motion = true
 		case arg == "--drag-move":
 			app.drag_move = true
+		case arg == "--resize-before-map":
+			app.resize_before_map = true
 		case arg == "--override-redirect" && has_value:
 			i += 1
 			app.popup_x, app.popup_y, ok = parse_pair(args[i], ",")

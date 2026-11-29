@@ -789,6 +789,14 @@ xwm_configure_request :: proc(conn: ^x11.Connection, e: x11.Configure_Request_Ev
 		x11.value_list_set(&v, m & x11.CONFIG_SIBLING, u32(e.sibling))
 		x11.value_list_set(&v, m & x11.CONFIG_STACK_MODE, u32(e.stack_mode))
 		x11.configure_window(conn, e.window, v)
+		// Record it now: the MapRequest can arrive before the ConfigureNotify, and
+		// a managed window ignores that notify (zenity mapped at 1x1 otherwise).
+		if xw != nil {
+			if m & x11.CONFIG_X != 0 { xw.x = int(e.x) }
+			if m & x11.CONFIG_Y != 0 { xw.y = int(e.y) }
+			if m & x11.CONFIG_WIDTH != 0 { xw.width = int(e.width) }
+			if m & x11.CONFIG_HEIGHT != 0 { xw.height = int(e.height) }
+		}
 		return
 	}
 	// Managed: honor the size within the hints, never the position (the

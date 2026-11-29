@@ -11,7 +11,23 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
 | kitty | GLFW + EGL | linux-dmabuf (GPU) | server | |
 | Firefox | GTK 3 + WebRender | linux-dmabuf (GPU) | client | Subsurfaces + viewporter; `isolate_home` gives a fresh profile |
 | Chromium | Ozone/Wayland | linux-dmabuf (GPU) | server | Needs no flags; app_id `chromium-browser` |
-| xterm | X11 (Xwayland) | wl_shm | server | `--xwayland`; app_id `XTerm`; typing with Shift/Ctrl, close button |
+
+### X11 apps (`autode run --xwayland`)
+
+With `--xwayland`, every app above still picks Wayland (checked: none switches to X11 because
+`DISPLAY` is set). Each of them also runs as an X11 client with `launch` `"x11": true`.
+Xwayland runs with `-shm`, so X apps render in software and their buffers arrive as wl_shm.
+
+| App | Toolkit | Decorations | Notes |
+|-----|---------|-------------|-------|
+| xterm | Xaw | server | app_id `XTerm`; typing with Shift/Ctrl; Ctrl+click menus drawn |
+| zenity | GTK 3 (`x11: true`) | client | Dialogs created tiny and resized before mapping get their real size |
+| gtk3-demo, gtk3-widget-factory | GTK 3 (`x11: true`) | client | Dropdowns and popups drawn; a click outside an open menu closes it |
+| KWrite, Konsole | Qt 6 xcb (`x11: true`) | server | app_id `kwrite` / `konsole` (lower case, from `WM_CLASS`) |
+| Alacritty, kitty | winit / GLFW (`x11: true`) | server | OpenGL through Xwayland; typing checked in kitty |
+| Firefox | GTK 3 (`x11: true`) | client | |
+| Chromium | Ozone/X11 (`x11: true`) | server | app_id `Chromium-browser`; address-bar suggestions (an X popup) drawn |
+| glxgears | GLX | server | No `WM_CLASS`, so `app_id` is empty |
 
 ## Known limitations
 
@@ -26,18 +42,20 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
   `wait_for_stable` compares screen pixels and still sees carets: give it a region without one.
 - **Synchronized subsurfaces** are applied immediately instead of with the parent commit
   (positions do wait for the parent). This can show a torn intermediate frame, never a wrong final one.
-- **X11 apps need `--xwayland`** (work in progress, see [USAGE.md](USAGE.md#x11-apps-xwayland)).
-  Without it, X11-only apps don't run; most toolkits pick Wayland automatically because
-  `DISPLAY` is unset and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set. With it,
-  X11 windows are managed like Wayland windows, and menus, tooltips and dropdowns are drawn
-  (xterm, gtk3-widget-factory with `x11: true` and the X test client are tested), but:
-  fullscreen requests (`_NET_WM_STATE_FULLSCREEN`) are ignored, like on Wayland; positions
+- **X11 apps need `--xwayland`** (see [USAGE.md](USAGE.md#x11-apps-xwayland)). Without it,
+  X11-only apps don't run; most toolkits pick Wayland automatically because `DISPLAY` is unset
+  and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set. With it, X11 windows are
+  managed like Wayland windows, and menus, tooltips and dropdowns are drawn, but: fullscreen requests (`_NET_WM_STATE_FULLSCREEN`) are ignored, like on Wayland; positions
   requested by the app are ignored (cascade placement); a window that hides itself and shows
   again gets a new window id; an X app may open a window larger than the screen (X has no
   equivalent of the size bounds Wayland apps get). While an X menu is open, a click outside
   the app's windows only closes the menu (menus are recognized by `_NET_WM_WINDOW_TYPE`; a
-  menu without a type, like xterm's, closes on button release anyway). Xwayland's `xkbcomp` prints
-  warnings about our keymap (shown with `--debug`); they are harmless.
+  menu without a type, like xterm's, closes on button release anyway). GTK apps with their own
+  title bar, forced onto X11, include their shadow margin in the window (`_GTK_FRAME_EXTENTS`
+  is not read), so their `content` rectangle is about 10 px larger than on Wayland. No GPU
+  acceleration for X apps (Xwayland runs without glamor). Xwayland's `xkbcomp` prints warnings
+  about our keymap (shown with `--debug`); they are harmless. The first X app starts a few
+  hundred milliseconds later, because Xwayland starts on the first X connection.
 - **X11 clipboard**: only `CLIPBOARD` is shared between X and Wayland apps. `PRIMARY`
   (select, then middle-click) stays inside X, because Wayland has no primary selection here.
   `MULTIPLE` conversions are refused.
