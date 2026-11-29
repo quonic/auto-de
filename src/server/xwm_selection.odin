@@ -127,7 +127,9 @@ xsel_last_id: u64 // never reset: replies of an old connection never match
 // From xwm_setup_root: intern our atoms, then create the hidden window.
 xsel_init :: proc(conn: ^x11.Connection) {
 	xsel_stop()
+	finished := xsel.outgoing // done transfers wait for xsel_sweep
 	xsel = {}
+	xsel.outgoing = finished
 	if !conn.xfixes.present {
 		log("xwm: no XFixes extension; the clipboard is not shared with X")
 		return
@@ -172,12 +174,12 @@ xsel_stop :: proc() {
 	}
 	delete(xsel.incoming)
 	xsel.incoming = nil
+	// Only finish them: this can run inside an epoll callback (Xwayland's exit
+	// is reaped from the SIGCHLD watch), and a later event of the same batch
+	// may still point at a transfer's pipe watch. xsel_sweep frees them.
 	for out in xsel.outgoing {
 		xsel_out_finish(out)
-		xsel_out_free(out)
 	}
-	delete(xsel.outgoing)
-	xsel.outgoing = nil
 	if xsel.has_timer {
 		loop_remove(&srv.loop, &xsel.timer)
 		linux.close(xsel.timer.fd)
