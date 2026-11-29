@@ -28,12 +28,14 @@ gen() {
 build() {
 	mkdir -p build
 	"$ODIN" check src/wl -no-entry-point "${FLAGS[@]}"
+	"$ODIN" check src/x11 -no-entry-point "${FLAGS[@]}"
 	"$ODIN" build src -out:build/autode "${FLAGS[@]}" -debug
 	"$ODIN" build tests/test_client -out:build/test_client "${FLAGS[@]}" -debug
 }
 
 test() {
 	"$ODIN" test tests/wl "${FLAGS[@]}"
+	"$ODIN" test tests/x11 "${FLAGS[@]}"
 	"$ODIN" test tests/render "${FLAGS[@]}"
 	"$ODIN" test tests/server "${FLAGS[@]}"
 	tests/run_integration.sh
