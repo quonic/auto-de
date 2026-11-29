@@ -60,7 +60,7 @@ Server :: struct {
 
 	surfaces:       [dynamic]^Surface,
 	windows:        [dynamic]^Window, // stacking order, bottom first
-	popups:         [dynamic]^Popup,  // stacking order, bottom first
+	overlays:       [dynamic]Overlay, // popups etc., stacking order, bottom first
 	outputs:        [dynamic]^wl.Object,
 	next_window_id: u32,
 	serial:         u32,

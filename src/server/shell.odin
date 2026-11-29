@@ -9,7 +9,6 @@ import "core:mem/virtual"
 import "core:strings"
 import "core:sys/linux"
 import "autode:render"
-import wl "autode:wl"
 
 Element_Kind :: enum {
 	Desktop,
@@ -440,8 +439,7 @@ shell_pointer_moved :: proc() {
 			if w.maximized {
 				window_set_maximized(w, false)
 			}
-			w.x = int(seat.px - shell.grab_dx)
-			w.y = int(seat.py - shell.grab_dy)
+			window_set_position(w, int(seat.px - shell.grab_dx), int(seat.py - shell.grab_dy))
 			damage_all()
 		}
 	case .Resize:
@@ -474,7 +472,7 @@ shell_handle_button :: proc(button: u32, pressed: bool) -> bool {
 		case .Move, .Resize:
 			if w := find_window(shell.grab_window); w != nil && w.resizing {
 				w.resizing = false
-				toplevel_send_configure(w)
+				window_configure(w)
 			}
 		case .Press:
 			e := element_at(seat.px, seat.py)
@@ -570,7 +568,7 @@ activate_element :: proc(e: ^Element) {
 	case .Maximize_Button:
 		if w != nil { window_set_maximized(w, !w.maximized) }
 	case .Close_Button:
-		if w != nil { wl.xdg_toplevel_send_close(w.toplevel) }
+		if w != nil { window_close(w) }
 	case .Start_Button:
 		shell.start_open = !shell.start_open
 	}
@@ -581,7 +579,7 @@ window_minimize :: proc(w: ^Window) {
 	w.minimized = true
 	if w.activated {
 		w.activated = false
-		toplevel_send_configure(w)
+		window_configure(w)
 		focus_topmost()
 	}
 	damage_all()
@@ -645,7 +643,7 @@ shell_begin_resize :: proc(w: ^Window, edges: u32) {
 	w.resizing = true
 	seat.grab_surface = nil
 	pointer_set_focus(nil)
-	toplevel_send_configure(w)
+	window_configure(w)
 }
 
 resize_update :: proc(w: ^Window) {
@@ -664,7 +662,7 @@ resize_update :: proc(w: ^Window) {
 	if nw != w.req_w || nh != w.req_h {
 		w.req_w = nw
 		w.req_h = nh
-		toplevel_send_configure(w)
+		window_configure(w)
 	}
 }
 
@@ -672,9 +670,11 @@ resize_update :: proc(w: ^Window) {
 shell_window_committed :: proc(w: ^Window) {
 	if shell.grab == .Resize && shell.grab_window == w.id {
 		s := shell.resize_start
-		g := xdg_geometry(w.xdg)
-		if shell.resize_edges & EDGE_LEFT != 0 { w.x = s.x + s.w - g.w }
-		if shell.resize_edges & EDGE_TOP != 0 { w.y = s.y + s.h - g.h }
+		g := window_geometry(w)
+		x, y := w.x, w.y
+		if shell.resize_edges & EDGE_LEFT != 0 { x = s.x + s.w - g.w }
+		if shell.resize_edges & EDGE_TOP != 0 { y = s.y + s.h - g.h }
+		window_set_position(w, x, y)
 	}
 }
 

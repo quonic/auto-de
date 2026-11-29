@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "autode:render"
-import wl "autode:wl"
 
 register_window_methods :: proc() {
 	register_method("focus", method_window_op)
@@ -52,7 +51,7 @@ method_window_op :: proc(req: ^Request) {
 	case "focus":
 		window_focus(w)
 	case "close":
-		wl.xdg_toplevel_send_close(w.toplevel)
+		window_close(w)
 	case "minimize":
 		window_minimize(w)
 	case "maximize":
@@ -80,8 +79,7 @@ method_window_move :: proc(req: ^Request) {
 		window_set_maximized(w, false)
 	}
 	ins := decor_insets(w)
-	w.x = x + ins.l
-	w.y = y + ins.t
+	window_set_position(w, x + ins.l, y + ins.t)
 	damage_all()
 	reply(req, window_info(w, 0))
 }
@@ -102,7 +100,7 @@ method_window_resize :: proc(req: ^Request) {
 	}
 	w.req_w = width
 	w.req_h = height
-	toplevel_send_configure(w)
+	window_configure(w)
 	reply_ok(req)
 }
 

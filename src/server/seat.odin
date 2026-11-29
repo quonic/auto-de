@@ -192,23 +192,20 @@ surface_at :: proc(x, y: f64) -> ^Surface {
 	if shell_covers_point(x, y) {
 		return nil
 	}
-	for i := len(srv.popups) - 1; i >= 0; i -= 1 {
-		p := srv.popups[i]
-		if p.mapped && p.xdg != nil {
-			if hit := surface_hit(p.xdg.surface, x, y); hit != nil {
-				return hit
-			}
+	for i := len(srv.overlays) - 1; i >= 0; i -= 1 {
+		if hit := surface_hit(overlay_surface(srv.overlays[i]), x, y); hit != nil {
+			return hit
 		}
 	}
 	if shell_covers_point_below_popups(x, y) {
 		return nil
 	}
 	if w := window_at(x, y); w != nil {
-		if hit := surface_hit(w.xdg.surface, x, y); hit != nil {
+		if hit := surface_hit(window_surface(w), x, y); hit != nil {
 			return hit
 		}
 		if render.rect_contains(window_content_rect(w), int(x), int(y)) {
-			return w.xdg.surface
+			return window_surface(w)
 		}
 	}
 	return nil
@@ -229,22 +226,20 @@ window_at :: proc(x, y: f64) -> ^Window {
 	return nil
 }
 
-// The toplevel a surface belongs to (following popup parents).
+// The window a surface belongs to (following popup parents).
 window_of_surface :: proc(surface: ^Surface) -> ^Window {
 	s := surface_root(surface)
-	if s == nil || s.xdg == nil {
-		return nil
+	if s != nil && s.xdg != nil {
+		return xdg_window_of(s.xdg)
 	}
-	x := s.xdg
-	for x != nil {
-		switch x.role {
-		case .Toplevel:
-			return x.window
-		case .Popup:
-			x = x.popup.parent
-		case .None:
-			return nil
-		}
+	return nil
+}
+
+// The window whose main surface tree contains the surface (nil for popups).
+toplevel_of_surface :: proc(surface: ^Surface) -> ^Window {
+	s := surface_root(surface)
+	if s != nil && s.xdg != nil && s.xdg.role == .Toplevel {
+		return s.xdg.window
 	}
 	return nil
 }
@@ -326,8 +321,8 @@ pointer_button :: proc(button: u32, pressed: bool) {
 		if len(seat.buttons_down) == 1 {
 			seat.grab_surface = target
 		}
-		if root := surface_root(target); root != nil && root.xdg != nil && root.xdg.role == .Toplevel {
-			window_focus(root.xdg.window)
+		if w := toplevel_of_surface(target); w != nil {
+			window_focus(w)
 		}
 	} else {
 		found := false
@@ -390,25 +385,6 @@ pointer_scroll :: proc(dx, dy: int) {
 	}
 }
 
-// Clicking outside the open popups dismisses them (like a menu grab).
-dismiss_popups_on_outside_click :: proc() {
-	if len(srv.popups) == 0 {
-		return
-	}
-	target := surface_at(seat.px, seat.py)
-	if target != nil && target.xdg != nil && target.xdg.role == .Popup {
-		return
-	}
-	for i := len(srv.popups) - 1; i >= 0; i -= 1 {
-		p := srv.popups[i]
-		if p.mapped {
-			p.mapped = false
-			wl.xdg_popup_send_popup_done(p.obj)
-		}
-	}
-	update_keyboard_focus()
-	damage_all()
-}
 
 // ---------------------------------------------------------------------------
 // Keyboard delivery
@@ -447,18 +423,15 @@ keyboard_set_focus :: proc(s: ^Surface) {
 // else to the focused window itself.
 update_keyboard_focus :: proc() {
 	w := focused_window()
-	if w == nil || w.xdg == nil {
+	if w == nil {
 		keyboard_set_focus(nil)
 		return
 	}
-	for i := len(srv.popups) - 1; i >= 0; i -= 1 {
-		p := srv.popups[i]
-		if p.mapped && p.grab && p.xdg != nil && window_of_surface(p.xdg.surface) == w {
-			keyboard_set_focus(p.xdg.surface)
-			return
-		}
+	if grab := xdg_grabbing_popup(w); grab != nil {
+		keyboard_set_focus(grab)
+		return
 	}
-	keyboard_set_focus(w.xdg.surface)
+	keyboard_set_focus(window_surface(w))
 }
 
 modifier_bit :: proc(key: u32) -> u32 {
