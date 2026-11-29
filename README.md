@@ -65,7 +65,7 @@ export PATH=$PWD/build:$PATH     # the examples below call autode from PATH
 ### Drive it from a script
 
 ```sh
-autode run --size 1280x800 --clock 12:00 &        # prints AUTODE_READY display=... control=...
+autode run --clock 12:00 &                        # 1920x1080; prints AUTODE_READY display=... control=...
 autode ctl launch '{"command":["gtk3-demo"]}'
 autode ctl wait_for_window title="Application Class"
 autode ctl mouse_click target=window.1             # or x=200 y=150
@@ -83,7 +83,7 @@ itself speaks newline-delimited JSON, so any language can talk to it directly.
 ### Let an AI agent drive it
 
 ```sh
-claude mcp add autode -- /path/to/auto-de/build/autode mcp --size 1280x800
+claude mcp add autode -- /path/to/auto-de/build/autode mcp
 ```
 
 `autode mcp` starts its own headless session and exposes tools such as `launch_app`,

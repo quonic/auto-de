@@ -18,7 +18,7 @@ every method and its parameters, see the [control API reference](CONTROL.md).
 ## Start a session
 
 ```sh
-autode run --size 1280x800 --clock 12:00 --quiet &
+autode run --clock 12:00 --quiet &                 # 1920x1080 unless --size says otherwise
 # AUTODE_READY display=autode-0 control=/run/user/1000/autode-0.ctl
 ```
 
@@ -29,7 +29,7 @@ display `autode-N`, and scripts connect to the control socket
 
 | Option | Meaning |
 |--------|---------|
-| `--size WxH` | Screen size. Default `1280x800`, from 320x240 to 8192x8192 |
+| `--size WxH` | Screen size. Default `1920x1080` (most apps fit), from 320x240 to 8192x8192. An app larger than the screen is not shrunk |
 | `--clock HH:MM` | Freeze the taskbar clock, for deterministic screenshots |
 | `--config FILE` | INI file with the Start menu entries and session settings (see [below](#configuration-file)) |
 | `--isolate-home` | Launch every app with a fresh, empty `HOME` |
@@ -263,7 +263,7 @@ and stays deterministic. The window only shows it.
 ## Use from an AI agent (MCP)
 
 ```sh
-claude mcp add autode -- /path/to/auto-de/build/autode mcp --size 1280x800
+claude mcp add autode -- /path/to/auto-de/build/autode mcp
 ```
 
 `autode mcp` is an MCP server on stdio. It starts its own headless session (and stops it on

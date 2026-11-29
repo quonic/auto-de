@@ -47,7 +47,8 @@ main :: proc() {
 }
 
 cmd_run :: proc(args: []string) -> int {
-	opts := server.Options{width = 1280, height = 800}
+	// 1080p: most apps fit; --size can go smaller (tests use small screens).
+	opts := server.Options{width = 1920, height = 1080}
 	config_loaded := false
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
