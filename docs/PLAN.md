@@ -351,15 +351,30 @@ Notes on what was built (`src/server/xwm_window.odin`):
 
 PRIMARY is not bridged, because there is no primary-selection protocol on the Wayland side.
 
-- [ ] X owner to Wayland: XFixes selection events → an X11 `Data_Source` with the mapped mime
+- [x] X owner to Wayland: XFixes selection events → an X11 `Data_Source` with the mapped mime
       types → ConvertSelection on `receive` → async write to the fd.
-- [ ] Wayland owner to X: SetSelectionOwner on a hidden XWM window → on SelectionRequest, read
+- [x] Wayland owner to X: SetSelectionOwner on a hidden XWM window → on SelectionRequest, read
       from the Wayland source through a pipe (async) → ChangeProperty + SelectionNotify.
-- [ ] `TARGETS`, and the mapping `UTF8_STRING`/`STRING`/`TEXT` ↔ `text/plain;charset=utf-8`/`text/plain`.
-- [ ] INCR transfers in both directions.
-- [ ] `clipboard_get` and `clipboard_set` work while an X app owns the selection.
-- [ ] Integration tests: X client → `clipboard_get`, `clipboard_set` → X client, X ↔ Wayland
+- [x] `TARGETS`, and the mapping `UTF8_STRING`/`STRING`/`TEXT` ↔ `text/plain;charset=utf-8`/`text/plain`.
+- [x] INCR transfers in both directions.
+- [x] `clipboard_get` and `clipboard_set` work while an X app owns the selection.
+- [x] Integration tests: X client → `clipboard_get`, `clipboard_set` → X client, X ↔ Wayland
       test client.
+
+Notes (as built, `src/server/xwm_selection.odin`):
+- All text types are UTF-8 on the Wayland side: `text/plain;charset=utf-8`, `text/plain`,
+  `UTF8_STRING` and `TEXT` map to the best text target of the X owner (`UTF8_STRING`, else
+  `STRING` converted from Latin-1, else `TEXT`). The `STRING` mime is the raw Latin-1 target.
+  X targets and Wayland mime types that contain `/` pass through unchanged. `MULTIPLE` is refused.
+- X to Wayland transfers use a pool of 8 properties on a hidden XWM window (more wait in a
+  queue). Every transfer times out 5 s after its last progress.
+- Our own XFixes notifications are ignored, and a TARGETS reply is dropped if the owner changed
+  in between, so ownership never bounces between X and Wayland.
+- INCR to an X requestor selects PropertyChange on its window and restores the mask after.
+  `xsel_base_event_mask` returns 0 for now; 9.6 must return the mask the XWM keeps on managed
+  windows there.
+- `tests/test_client` got `--copy TEXT` (a Wayland source) and `--paste print` for the tests.
+  A manual check with xterm waits for 9.6 (input to X windows).
 
 #### 9.8 Override-redirect windows
 

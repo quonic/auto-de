@@ -3,9 +3,12 @@
 // receives to stdout, one per line, so tests can assert on them.
 //
 //   test_client [--size WxH] [--title TEXT] [--blink MS] [--animate] [--subsurface] [--csd]
-//               [--paste read|stall]
+//               [--paste read|print|stall] [--copy TEXT]
 //   --paste read:  receive each text selection, read it to EOF, print "paste N" (bytes)
+//   --paste print: the same, then "paste_text <text>" (newline as \n, backslash as \\)
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
+//   --copy TEXT:   own the selection with TEXT (a wl_data_source with text mime types);
+//                  prints "copy_set", "copy_send <mime>" per transfer, "copy_cancelled"
 package test_client
 
 import "core:fmt"
@@ -46,7 +49,9 @@ App :: struct {
 	pending_w:  int,
 	pending_h:  int,
 	running:    bool,
-	paste:      string, // "", "read" or "stall"
+	paste:      string, // "", "read", "print" or "stall"
+	copy_text:  string, // --copy
+	has_copy:   bool,
 	ddm:        ^wl.Object,
 	stalled:    [dynamic]linux.Fd, // read ends kept open and never read
 }
@@ -305,7 +310,7 @@ data_device_events := wl.Wl_Data_Device_Events {
 		id.handlers = &data_offer_events
 	},
 	selection = proc(obj: ^wl.Object, offer: ^wl.Object) {
-		if offer == nil {
+		if offer == nil || app.paste == "" {
 			return
 		}
 		fds: [2]linux.Fd
@@ -322,16 +327,47 @@ data_device_events := wl.Wl_Data_Device_Events {
 			return
 		}
 		// Blocking read is fine here: the compositor writes asynchronously.
-		total := 0
+		data: [dynamic]u8
+		defer delete(data)
 		buf: [16384]u8
 		for {
 			n, err := linux.read(fds[0], buf[:])
 			if err == .EINTR { continue }
 			if err != .NONE || n <= 0 { break }
-			total += n
+			append(&data, ..buf[:n])
 		}
 		linux.close(fds[0])
-		emit("paste %d", total)
+		emit("paste %d", len(data))
+		if app.paste == "print" {
+			b := strings.builder_make(0, len(data) + 16, context.temp_allocator)
+			for c in data {
+				switch c {
+				case '\\': strings.write_string(&b, `\\`)
+				case '\n': strings.write_string(&b, `\n`)
+				case:      strings.write_byte(&b, c)
+				}
+			}
+			emit("paste_text %s", strings.to_string(b))
+		}
+	},
+}
+
+data_source_events := wl.Wl_Data_Source_Events {
+	send = proc(obj: ^wl.Object, mime_type: string, fd: linux.Fd) {
+		// Blocking write is fine: the compositor reads asynchronously.
+		rest := transmute([]u8)app.copy_text
+		for len(rest) > 0 {
+			n, err := linux.write(fd, rest)
+			if err == .EINTR { continue }
+			if err != .NONE || n <= 0 { break }
+			rest = rest[n:]
+		}
+		linux.close(fd)
+		emit("copy_send %s", mime_type)
+	},
+	cancelled = proc(obj: ^wl.Object) {
+		emit("copy_cancelled")
+		wl.wl_data_source_destroy(obj)
 	},
 }
 
@@ -371,6 +407,10 @@ main :: proc() {
 		case args[i] == "--paste" && i + 1 < len(args):
 			i += 1
 			app.paste = args[i]
+		case args[i] == "--copy" && i + 1 < len(args):
+			i += 1
+			app.copy_text = args[i]
+			app.has_copy = true
 		case args[i] == "--title" && i + 1 < len(args):
 			i += 1
 			app.title = args[i]
@@ -395,9 +435,19 @@ main :: proc() {
 		os.exit(1)
 	}
 
-	if app.paste != "" && app.ddm != nil && app.seat != nil {
+	if (app.paste != "" || app.has_copy) && app.ddm != nil && app.seat != nil {
 		dd := wl.wl_data_device_manager_get_data_device(app.ddm, app.seat)
 		dd.handlers = &data_device_events
+		if app.has_copy {
+			src := wl.wl_data_device_manager_create_data_source(app.ddm)
+			src.handlers = &data_source_events
+			for m in ([]string{"text/plain;charset=utf-8", "text/plain", "UTF8_STRING"}) {
+				wl.wl_data_source_offer(src, m)
+			}
+			// No input serial: autode does not check it.
+			wl.wl_data_device_set_selection(dd, src, 0)
+			emit("copy_set")
+		}
 	}
 
 	app.surface = wl.wl_compositor_create_surface(app.compositor)

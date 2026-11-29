@@ -137,8 +137,8 @@ On timeout the reply is an error with `"timeout": true`.
 |--------|------------|-------|
 | `start_menu` | `open?` (omit to toggle) | `{open}` |
 | `set_clock` | `text`: `"HH:MM"` to freeze the clock, `""` for the real time | *ok* |
-| `clipboard_get` | none | `{text, mime}`. Both are `null` when the clipboard is empty |
-| `clipboard_set` | `text` | *ok*. Paste it with `key combo=ctrl+v` |
+| `clipboard_get` | none | `{text, mime}`. Both are `null` when the clipboard is empty. With `--xwayland` it also reads the X `CLIPBOARD` when an X app owns it |
+| `clipboard_set` | `text` | *ok*. Paste it with `key combo=ctrl+v`. With `--xwayland`, X apps can paste it too |
 | `ping` | none | `"pong"` |
 | `quit` | none | *ok*. Then the session exits |
 

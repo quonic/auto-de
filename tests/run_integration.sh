@@ -276,6 +276,125 @@ if command -v Xwayland >/dev/null; then
 	for _ in $(seq 50); do [[ $(xwl_state) == listening ]] && break; sleep 0.1; done
 	[[ $(xwl_state) == listening ]] || fail "not listening again after Xwayland died"
 	[[ $(x_hello "$XN" fs) == 1 ]] || fail "Xwayland did not restart"
+
+	echo "test: X11 clipboard bridge (CLIPBOARD, INCR, UTF-8)"
+	X11_CLIENT=./build/x11_client
+	CLIP_PIDS=()
+	# Poll a file for a line.
+	wait_file() {
+		local file=$1 pattern=$2 tries=50
+		while (( tries-- > 0 )); do
+			grep -qa -- "$pattern" "$file" 2>/dev/null && return 0
+			sleep 0.1
+		done
+		return 1
+	}
+	# Poll clipboard_get until its text equals the contents of a file ("null": no selection).
+	wait_clip() {
+		local tries=50
+		while (( tries-- > 0 )); do
+			ctl clipboard_get | python3 -I -c "
+import json, sys
+t = json.load(sys.stdin).get('text')
+want = None if sys.argv[1] == 'null' else open(sys.argv[1], encoding='utf-8').read()
+sys.exit(0 if t == want else 1)" "$1" && return 0
+			sleep 0.1
+		done
+		return 1
+	}
+	# The "<prefix> <text>" line of a client equals the file (\n and \\ escaped).
+	line_is() {
+		python3 -I - "$1" "$2" "$3" <<'PY'
+import sys
+out, prefix, want = sys.argv[1], sys.argv[2] + " ", open(sys.argv[3], encoding="utf-8").read()
+esc = want.replace("\\", "\\\\").replace("\n", "\\n")
+lines = [l for l in open(out, encoding="utf-8").read().split("\n") if l.startswith(prefix)]
+sys.exit(0 if lines and lines[-1][len(prefix):] == esc else 1)
+PY
+	}
+	# clipboard_set from a file (too big for one argv entry).
+	clip_set_file() {
+		python3 -I - "$XDG_RUNTIME_DIR/autode-0.ctl" "$1" <<'PY' | grep -q '"ok":true'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+text = open(sys.argv[2], encoding="utf-8").read()
+s.sendall((json.dumps({"id": 1, "method": "clipboard_set", "params": {"text": text}}) + "\n").encode())
+buf = b""
+while not buf.endswith(b"\n"):
+    d = s.recv(65536)
+    if not d:
+        break
+    buf += d
+print(buf.decode())
+PY
+	}
+	# Start an X or Wayland client with stdout in $WORK/$1.out; its pid in $LAST_PID.
+	start_x() {
+		local name=$1; shift
+		DISPLAY=:$XN "$X11_CLIENT" "$@" > "$WORK/$name.out" 2>&1 &
+		LAST_PID=$!; CLIP_PIDS+=("$LAST_PID")
+	}
+	start_wl() {
+		local name=$1; shift
+		WAYLAND_DISPLAY=autode-0 "$CLIENT" --size 120x80 "$@" > "$WORK/$name.out" 2>&1 &
+		LAST_PID=$!; CLIP_PIDS+=("$LAST_PID")
+	}
+	printf 'héllo wörld ✓ "x"' > "$WORK/small.txt"
+	python3 -I -c "import sys; open(sys.argv[1], 'w', encoding='utf-8').write('0123456789é\n' * 30000)" "$WORK/big.txt"
+	(( $(stat -c %s "$WORK/big.txt") > 262144 )) || fail "big.txt is not larger than 256 KiB"
+
+	# X owner -> clipboard_get and a Wayland client.
+	start_x xown --set-clipboard "$(cat "$WORK/small.txt")"
+	XOWN=$LAST_PID
+	wait_file "$WORK/xown.out" clipboard_owner || fail "x11_client did not take CLIPBOARD"
+	wait_clip "$WORK/small.txt" || fail "clipboard_get does not return the X owner's text"
+	start_wl wpaste --paste print
+	wait_file "$WORK/wpaste.out" paste_text || fail "Wayland client got no paste from X"
+	line_is "$WORK/wpaste.out" paste_text "$WORK/small.txt" || fail "Wayland client pasted other text than X offered"
+	kill "$XOWN"; wait "$XOWN" 2>/dev/null || true
+	wait_clip null || fail "selection kept after the X owner exited"
+
+	# A large X owner (INCR), with a Wayland client that never reads its pipe.
+	start_x xbig --set-clipboard-file "$WORK/big.txt"
+	XBIG=$LAST_PID
+	wait_file "$WORK/xbig.out" clipboard_owner || fail "x11_client (big) did not take CLIPBOARD"
+	start_wl wstall --paste stall
+	wait_file "$WORK/wstall.out" paste_stall || fail "stalling client got no selection"
+	ctl clipboard_get > "$WORK/bigget.json" &
+	BGPID=$!
+	timeout 2 "$AUTODE" ctl get_state >/dev/null || fail "get_state blocked during a large X transfer"
+	wait "$BGPID" || fail "clipboard_get (big X owner)"
+	wait_file "$WORK/xbig.out" incr_done || fail "no INCR transfer from the X owner"
+	wait_clip "$WORK/big.txt" || fail "clipboard_get does not return the large X selection"
+	kill "$XBIG"; wait "$XBIG" 2>/dev/null || true
+
+	# clipboard_set -> X client (small, then INCR).
+	ctl clipboard_set text="$(cat "$WORK/small.txt")" >/dev/null
+	start_x xget1 --get-clipboard
+	wait_file "$WORK/xget1.out" '^clipboard: ' || fail "x11_client got no clipboard"
+	line_is "$WORK/xget1.out" clipboard: "$WORK/small.txt" || fail "X client read other text than clipboard_set"
+	clip_set_file "$WORK/big.txt" || fail "clipboard_set (big)"
+	start_x xget2 --get-clipboard
+	wait_file "$WORK/xget2.out" '^clipboard: ' || fail "x11_client got no large clipboard"
+	grep -q "clipboard_bytes $(stat -c %s "$WORK/big.txt")" "$WORK/xget2.out" || fail "X client read a wrong size (INCR)"
+	line_is "$WORK/xget2.out" clipboard: "$WORK/big.txt" || fail "X client read other text than the large clipboard_set"
+
+	# Wayland client -> X client.
+	printf 'wayland → x ✓' > "$WORK/wl.txt"
+	start_wl wcopy --copy "$(cat "$WORK/wl.txt")"
+	wait_file "$WORK/wcopy.out" copy_set || fail "test_client did not set the selection"
+	wait_clip "$WORK/wl.txt" || fail "clipboard_get does not return the Wayland client's text"
+	start_x xget3 --get-clipboard
+	wait_file "$WORK/xget3.out" '^clipboard: ' || fail "x11_client got no clipboard from Wayland"
+	line_is "$WORK/xget3.out" clipboard: "$WORK/wl.txt" || fail "X client read other text than the Wayland client offered"
+	# An X owner replaces the Wayland selection.
+	start_x xown2 --set-clipboard 'back to x'
+	wait_file "$WORK/wcopy.out" copy_cancelled || fail "Wayland source not cancelled when X took CLIPBOARD"
+	ctl clipboard_get | grep -q '"text":"back to x"' || fail "clipboard_get after X took CLIPBOARD back"
+	timeout 2 "$AUTODE" ctl get_state >/dev/null || fail "get_state after the clipboard tests"
+	for p in "${CLIP_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+	for p in "${CLIP_PIDS[@]}"; do wait "$p" 2>/dev/null || true; done
 	ctl quit >/dev/null
 	wait "$SERVER_PID" || fail "server exit status (xwayland)"
 	SERVER_PID=

@@ -75,6 +75,7 @@ xwm_stop :: proc() {
 		return
 	}
 	xwm_windows_shutdown()
+	xsel_stop()
 	xwm_unpoll()
 	x11.connection_destroy(xwm.conn) // closes the fd
 	xwm.conn = nil
@@ -182,8 +183,13 @@ xwm_setup_root :: proc(conn: ^x11.Connection) {
 			log("Xwayland ready on %s", xwl.name)
 		}
 	})
+	xsel_init(conn)
 }
 
 xwm_on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
+	// Selection traffic first; everything else is window management.
+	if xsel_handle_event(conn, ev) {
+		return
+	}
 	xwm_window_event(conn, ev)
 }

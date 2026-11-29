@@ -140,6 +140,10 @@ xwm_windows_shutdown :: proc() {
 	damage_all()
 }
 
+// Our event mask on a managed X window. The clipboard bridge adds PropertyChange
+// for INCR transfers and restores this mask afterwards (xsel_base_event_mask).
+XWM_MANAGED_EVENT_MASK :: x11.EVENT_MASK_PROPERTY_CHANGE | x11.EVENT_MASK_FOCUS_CHANGE
+
 xwm_find :: proc(xid: x11.Window) -> ^X11_Window {
 	for xw in xwin.list {
 		if xw.xid == xid {
@@ -368,8 +372,7 @@ xwm_manage :: proc(xw: ^X11_Window) {
 	xw.net_state_valid = false
 	append(&srv.windows, w)
 
-	x11.change_window_attributes(conn, xw.xid, x11.value_list({x11.CW_EVENT_MASK,
-		x11.EVENT_MASK_PROPERTY_CHANGE | x11.EVENT_MASK_FOCUS_CHANGE}))
+	x11.change_window_attributes(conn, xw.xid, x11.value_list({x11.CW_EVENT_MASK, XWM_MANAGED_EVENT_MASK}))
 	for p in xwm_watched_props() {
 		xwm_fetch_property(xw.xid, p, true)
 	}

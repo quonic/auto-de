@@ -194,8 +194,8 @@ Pass it with `autode run --config autode.ini`. `exec` is split on whitespace and
 
 > [!NOTE]
 > Work in progress (milestone 9 in [PLAN.md](PLAN.md#milestone-9-xwayland)). X11 windows are
-> shown and managed like Wayland windows. Menus, tooltips and other override-redirect windows
-> of X apps are not drawn yet, and the clipboard is not shared between X and Wayland apps yet.
+> shown and managed like Wayland windows, and the clipboard is shared. Menus, tooltips and
+> other override-redirect windows of X apps are not drawn yet.
 
 ```sh
 autode run --xwayland --clock 12:00 &
@@ -223,6 +223,13 @@ autode ctl wait_for_window app_id=XTerm
   `starting`, `ready`, or `failed` (Xwayland exited before it was ready; X clients are then
   refused). If Xwayland dies later, autode listens again and restarts it on the next X client.
 - `--debug` shows Xwayland's own output.
+- **Clipboard.** The X `CLIPBOARD` selection and the Wayland clipboard are one clipboard.
+  Text copied in an X app can be pasted in a Wayland app and read with `clipboard_get`, and
+  `clipboard_set` or a copy in a Wayland app can be pasted in an X app. Text is exchanged as
+  UTF-8 (`UTF8_STRING`, `TEXT`; `STRING` is converted to and from Latin-1). Other types whose
+  names are mime types (`text/html`, `image/png`, ...) pass through unchanged. Large
+  transfers (INCR) work in both directions. The `PRIMARY` selection (select and middle-click)
+  is not shared.
 
 ## Record video
 
