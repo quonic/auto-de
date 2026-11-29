@@ -70,6 +70,7 @@ xwm_stop :: proc() {
 	if xwm.conn == nil {
 		return
 	}
+	xsel_stop()
 	xwm_unpoll()
 	x11.connection_destroy(xwm.conn) // closes the fd
 	xwm.conn = nil
@@ -178,9 +179,13 @@ xwm_setup_root :: proc(conn: ^x11.Connection) {
 			log("Xwayland ready on %s", xwl.name)
 		}
 	})
+	xsel_init(conn)
 }
 
 xwm_on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
+	if xsel_handle_event(conn, ev) {
+		return
+	}
 	#partial switch e in ev.data {
 	case x11.Map_Request_Event:
 		// Not managed yet: let the window map as requested.

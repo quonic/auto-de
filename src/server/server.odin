@@ -167,6 +167,7 @@ after_dispatch :: proc() {
 	control_flush_all()
 	xwm_flush()
 	pipe_writers_sweep()
+	xsel_sweep()
 	reap_children()
 	nested_tick()
 }
