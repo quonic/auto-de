@@ -30,7 +30,10 @@ automated GUI testing. It is one binary with three subcommands:
   threads. Slow work (waits, clipboard reads, recording) is asynchronous: the request is
   answered later from the loop.
 - **dmabuf is LINEAR only**, mapped and copied by the CPU. No GPU compositing.
-- Out of scope for now: Xwayland, DRM/KMS, multiple outputs, HiDPI, IME, accessibility trees.
+
+## Planned for later
+
+- Xwayland, DRM/KMS, multiple outputs, HiDPI, IME, accessibility trees.
 
 ## Build and test
 
