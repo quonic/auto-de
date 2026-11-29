@@ -8,14 +8,16 @@ import "core:strings"
 //
 //   [session]
 //   clock = 12:00            ; freeze the taskbar clock (deterministic screenshots)
+//   xwayland = on            ; run X11 apps through Xwayland (like --xwayland)
 //
 //   [app.1-terminal]         ; start menu entries, sorted by section name
 //   name = Terminal
 //   exec = alacritty --option value
 //
 Config :: struct {
-	apps:  [dynamic]App_Entry,
-	clock: string,
+	apps:     [dynamic]App_Entry,
+	clock:    string,
+	xwayland: bool,
 }
 
 load_config :: proc(path: string) -> (cfg: Config, ok: bool) {
@@ -25,6 +27,10 @@ load_config :: proc(path: string) -> (cfg: Config, ok: bool) {
 	}
 	if session, has := m["session"]; has {
 		cfg.clock = session["clock"]
+		switch session["xwayland"] {
+		case "on", "true", "yes", "1":
+			cfg.xwayland = true
+		}
 	}
 	sections: [dynamic]string
 	defer delete(sections)

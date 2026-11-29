@@ -1,7 +1,7 @@
 # Auto DE — Project Plan
 
-> Status (2026-11-29): milestones 1–8 implemented. Milestone 9 (Xwayland) is planned, see
-> [Milestone 9](#milestone-9-xwayland). See README.md and docs/COMPATIBILITY.md.
+> Status (2026-11-29): milestones 1–8 implemented. Milestone 9 (Xwayland) is in progress:
+> 9.1–9.5 done, see [Milestone 9](#milestone-9-xwayland). See README.md and docs/COMPATIBILITY.md.
 
 ## Context
 
@@ -221,17 +221,18 @@ COMPATIBILITY.md, `TOOLS` in `src/mcp.odin`) and passes `./build.sh && ./build.s
 `Window` assumes an xdg toplevel (`w.xdg`, `w.toplevel`, `w.client`) in about 40 places across
 wm, seat, shell, methods, decoration and nested.
 
-- [ ] Give `Window` a backend union (`Xdg_Toplevel | X11_Window`). Only the xdg variant exists for now.
-- [ ] Add `window_surface(w)` and `window_geometry(w)`. They replace `w.xdg.surface` and
+- [x] Give `Window` a backend union (`Xdg_Toplevel | X11_Window`). Only the xdg variant exists for now.
+- [x] Add `window_surface(w)` and `window_geometry(w)`. They replace `w.xdg.surface` and
       `xdg_geometry(w.xdg)`, including in `window_content_rect`.
-- [ ] Add `window_configure(w)`. It replaces the direct calls to `toplevel_send_configure`.
-- [ ] Add `window_close(w)`. It replaces the direct calls to `xdg_toplevel_send_close`.
-- [ ] Add `window_pid(w)`. It replaces `w.client.pid` in `window_info`.
-- [ ] Add `window_set_position(w, x, y)` with a backend hook, and use it for every move
+- [x] Add `window_configure(w)`. It replaces the direct calls to `toplevel_send_configure`.
+- [x] Add `window_close(w)`. It replaces the direct calls to `xdg_toplevel_send_close`.
+- [x] Add `window_pid(w)`. It replaces `w.client.pid` in `window_info`.
+- [x] Add `window_set_position(w, x, y)` with a backend hook, and use it for every move
       (cascade, `move` method, interactive move/resize, maximize/restore).
-- [ ] Add a surface role `.Xwayland` and a backend-neutral surface-to-window link. Use it in
-      `surface_screen_pos`, `window_of_surface`, click-to-focus and `update_keyboard_focus`.
-- [ ] Turn `srv.popups` into an overlay list that can also hold surfaces at absolute screen
+- [x] Add a backend-neutral surface-to-window link. Use it in `surface_screen_pos`,
+      `window_of_surface`, click-to-focus and `update_keyboard_focus`. (The `.Xwayland` role
+      came with 9.5; the X11 cases of the link come with 9.6.)
+- [x] Turn `srv.popups` into an overlay list that can also hold surfaces at absolute screen
       positions (for X override-redirect windows). Keep drawing and hit-test order as now.
 
 Done when: no behavior change, all goldens identical, and no code outside `xdg.odin` reads
@@ -242,57 +243,61 @@ Done when: no behavior change, all goldens identical, and no code outside `xdg.o
 `write_all_blocking` (`data_device.odin`) puts the pipe in blocking mode. A client that does not
 read a payload larger than the pipe buffer (64 KiB) stalls the whole compositor.
 
-- [ ] Add a non-blocking pipe writer job on the epoll loop, with a timeout.
-- [ ] Give `Data_Source` a kind (Wayland client, automation, later X11) and a `send(mime, fd)` callback.
-- [ ] Integration test: `clipboard_set` with more than 64 KiB of text. A client that never reads
+- [x] Add a non-blocking pipe writer job on the epoll loop, with a timeout.
+- [x] Give `Data_Source` a kind (Wayland client, automation, later X11) and a `send(mime, fd)` callback.
+- [x] Integration test: `clipboard_set` with more than 64 KiB of text. A client that never reads
       the pipe must not block `get_state`.
 
 #### 9.3 Spawn helper, per-client globals, socket helpers
 
-- [ ] Move the fork/exec core of `launch_app` into a `spawn` helper. It gets a list of fds that
+- [x] Move the fork/exec core of `launch_app` into a `spawn` helper. It gets a list of fds that
       stay open across exec (clear `CLOEXEC` in the child).
-- [ ] Add system children. They are not listed in `processes` and cannot be killed with `kill`.
+- [x] Add system children. They are not listed in `processes` and cannot be killed with `kill`.
       Their exit calls a callback ("Xwayland died").
-- [ ] Add an optional filter to `Global`, so a global is advertised to one client only.
-- [ ] Add a lock-file helper based on `open_display_socket`. It picks a free X display with
+- [x] Add an optional filter to `Global`, so a global is advertised to one client only.
+- [x] Add a lock-file helper based on `open_display_socket`. It picks a free X display with
       `/tmp/.XN-lock` (pid in the standard `%10d\n` format, stale-lock check with `kill(pid, 0)`).
       `/tmp/.X11-unix` is shared by everything on the machine.
-- [ ] Add a `bind` with a computed address length, so the abstract socket
+- [x] Add a `bind` with a computed address length, so the abstract socket
       `@/tmp/.X11-unix/XN` can be bound. (`linux.bind` always passes `size_of(Sock_Addr_Un)`.)
       Use the filesystem socket if the abstract one fails; xcb falls back to it.
 
 #### 9.4 `src/x11` package
 
-- [ ] Connection setup handshake (no auth on the `-wm` fd). Parse the setup reply: root, visuals,
+- [x] Connection setup handshake (no auth on the `-wm` fd). Parse the setup reply: root, visuals,
       resource id base/mask.
-- [ ] Non-blocking connection with a write buffer, flushed from `after_dispatch` like Wayland clients.
-- [ ] Request encoders: InternAtom, CreateWindow, ChangeWindowAttributes, GetProperty,
+- [x] Non-blocking connection with a write buffer, flushed from `after_dispatch` like Wayland clients.
+- [x] Request encoders: InternAtom, CreateWindow, ChangeWindowAttributes, GetProperty,
       ChangeProperty, DeleteProperty, MapWindow, UnmapWindow, ConfigureWindow, SetInputFocus,
       SendEvent, KillClient, GetSelectionOwner, SetSelectionOwner, ConvertSelection,
       QueryExtension, and Composite RedirectSubwindows, XFixes SelectSelectionInput.
-- [ ] Sequence tracking: a reply callback per request, errors sent to the same callback.
-- [ ] Event decoding: Create/Destroy/Map/Unmap/Configure Notify, MapRequest, ConfigureRequest,
+- [x] Sequence tracking: a reply callback per request, errors sent to the same callback.
+- [x] Event decoding: Create/Destroy/Map/Unmap/Configure Notify, MapRequest, ConfigureRequest,
       PropertyNotify, ClientMessage, FocusIn, SelectionNotify/Request/Clear, XFixes SelectionNotify.
-- [ ] Atom cache, helpers to read STRING/UTF8_STRING/CARDINAL/ATOM/WINDOW properties.
-- [ ] Unit tests in `tests/x11`: encode/decode round trips, reply matching over a socketpair.
+- [x] Atom cache, helpers to read STRING/UTF8_STRING/CARDINAL/ATOM/WINDOW properties.
+- [x] Unit tests in `tests/x11`: encode/decode round trips, reply matching over a socketpair.
 
 #### 9.5 Xwayland startup and XWM bootstrap
 
-- [ ] Vendor `xwayland-shell-v1.xml` into `protocols/`, add it to `PROTOCOLS` in `build.sh`,
+- [x] Vendor `xwayland-shell-v1.xml` into `protocols/`, add it to `PROTOCOLS` in `build.sh`,
       run `./build.sh gen`, commit the generated file.
-- [ ] `--xwayland` flag and `[session] xwayland = on`. Usage text, USAGE.md.
-- [ ] Listen on the X socket(s). On the first connection, spawn
+- [x] `--xwayland` flag and `[session] xwayland = on`. Usage text, USAGE.md.
+- [x] Listen on the X socket(s). On the first connection, spawn
       `Xwayland :N -rootless -shm -wm FD -listenfd FD -displayfd FD`. Its Wayland connection is a
       socketpair given as `WAYLAND_SOCKET`; mark that client as the Xwayland client.
-- [ ] Advertise `xwayland_shell_v1` only to the Xwayland client. Store serials from
+- [x] Advertise `xwayland_shell_v1` only to the Xwayland client. Store serials from
       `set_serial` for pairing.
-- [ ] Wait for `-displayfd` asynchronously, then connect the XWM: SubstructureRedirect and
+- [x] Wait for `-displayfd` asynchronously, then connect the XWM: SubstructureRedirect and
       SubstructureNotify on the root, Composite RedirectSubwindows (manual), the
       `_NET_SUPPORTING_WM_CHECK` window, `_NET_SUPPORTED`.
-- [ ] Launched apps get `DISPLAY=:N` when Xwayland is enabled. `XAUTHORITY` is removed.
-- [ ] If Xwayland exits: drop its windows, log it, listen again (lazy restart). On session exit:
-      stop Xwayland, remove the socket and lock file.
-- [ ] Integration test (skipped if `Xwayland` is not installed): `--xwayland` session, an X
+- [x] Launched apps get `DISPLAY=:N` when Xwayland is enabled. `XAUTHORITY` is removed.
+- [x] If Xwayland exits: log it, listen again (lazy restart); if it never got ready, refuse X
+      clients from then on. On session exit: stop Xwayland, remove the socket and lock file.
+      (Dropping its windows comes with 9.6.)
+- [x] Own `WM_S0` (and `_NET_WM_CM_S0`). Xwayland started with `-wm` accepts no X client until
+      a window manager owns `WM_S0`, so no app can map a window before the XWM is ready.
+- [x] `get_state.xwayland` = `{display, state}`; the ready line adds `xdisplay=:N`.
+- [x] Integration test (skipped if `Xwayland` is not installed): `--xwayland` session, an X
       client connects, Xwayland starts, the XWM gets ready.
 
 #### 9.6 Managed X windows

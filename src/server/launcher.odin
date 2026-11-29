@@ -69,7 +69,7 @@ STRIP_ENV := []string {
 	// leaked from whatever launched autode (IDEs, launchers, terminals)
 	"CHROME_DESKTOP", "ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ATTACH_CONSOLE", "GIO_LAUNCHED_DESKTOP_FILE",
 	"GIO_LAUNCHED_DESKTOP_FILE_PID", "BAMF_DESKTOP_FILE_HINT", "DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN",
-	"AUTODE_CTL",
+	"AUTODE_CTL", "XAUTHORITY", // our Xwayland needs no auth
 }
 
 env_key :: proc(kv: string) -> string {
@@ -92,6 +92,15 @@ build_env :: proc(extra: []string, allocator := context.temp_allocator) -> []str
 		append(&out, kv)
 	}
 	append(&out, strings.concatenate({"WAYLAND_DISPLAY=", srv.display_name}, allocator))
+	if d := xwayland_display_env(); d != "" {
+		has_display := false
+		for e in extra {
+			if env_key(e) == "DISPLAY" { has_display = true }
+		}
+		if !has_display {
+			append(&out, strings.clone(d, allocator))
+		}
+	}
 	base: for kv in APP_ENV {
 		for e in extra {
 			if env_key(e) == env_key(kv) { continue base }

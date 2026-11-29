@@ -9,6 +9,7 @@ Role :: enum {
 	Xdg, // toplevel or popup, see Surface.xdg
 	Cursor,
 	Subsurface,
+	Xwayland, // an X11 window's surface, see Surface.xwl_serial
 }
 
 Surface :: struct {
@@ -32,6 +33,9 @@ Surface :: struct {
 	changes:      [BLINK_HISTORY]Change_Record, // recent small content changes
 	change_pos:   int,
 	sub:          ^Subsurface, // role Subsurface
+	xwl_surface:  ^wl.Object, // xwayland_surface_v1 (role Xwayland)
+	xwl_serial:   u64,        // pairs the surface with an X window (0 = none yet)
+	p_xwl_serial: u64,
 	stack:        [dynamic]^Surface, // self + subsurfaces, bottom to top (empty = no children)
 
 	// buffer scale and viewport (pending -> current on commit)
@@ -85,6 +89,9 @@ surface_destroyed :: proc(obj: ^wl.Object) {
 	surface_tree_destroyed(s)
 	if s.viewport != nil {
 		s.viewport.data = nil
+	}
+	if s.xwl_surface != nil {
+		s.xwl_surface.data = nil
 	}
 	if s.xdg != nil {
 		s.xdg.surface = nil
@@ -186,6 +193,8 @@ surface_commit :: proc(s: ^Surface) {
 	switch s.role {
 	case .Xdg:
 		xdg_surface_commit(s.xdg)
+	case .Xwayland:
+		xwayland_surface_commit(s)
 	case .None, .Cursor, .Subsurface:
 	}
 	damage_all()

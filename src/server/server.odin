@@ -19,6 +19,7 @@ Options :: struct {
 	isolate_home: bool, // launch every app with a fresh, empty HOME
 	nested:      bool, // show the session in a window on the host desktop
 	interactive: bool, // nested: forward host input into the session
+	xwayland:    bool, // run X11 apps through Xwayland (started on the first X connection)
 }
 
 Global :: struct {
@@ -124,10 +125,18 @@ run :: proc(opts: Options) -> int {
 		cleanup()
 		return 1
 	}
+	if opts.xwayland && !xwayland_init() {
+		cleanup()
+		return 1
+	}
 
 	log("display %s  control %s  output %dx%d", srv.display_name, srv.control.path, srv.width, srv.height)
 	// Machine-readable line for wrappers (autode mcp, test scripts).
-	fmt.printfln("AUTODE_READY display=%s control=%s", srv.display_name, srv.control.path)
+	if xwl.state != .Off {
+		fmt.printfln("AUTODE_READY display=%s control=%s xdisplay=%s", srv.display_name, srv.control.path, xwl.name)
+	} else {
+		fmt.printfln("AUTODE_READY display=%s control=%s", srv.display_name, srv.control.path)
+	}
 	os.flush(os.stdout)
 
 	if len(opts.command) > 0 {
@@ -156,6 +165,7 @@ after_dispatch :: proc() {
 		}
 	}
 	control_flush_all()
+	xwm_flush()
 	pipe_writers_sweep()
 	reap_children()
 	nested_tick()
@@ -167,6 +177,7 @@ cleanup :: proc() {
 	}
 	record_abort()
 	pipe_writers_shutdown()
+	xwayland_shutdown()
 	control_shutdown()
 	if srv.socket_path != "" {
 		linux.unlink(strings.clone_to_cstring(srv.socket_path, context.temp_allocator))
@@ -358,6 +369,7 @@ client_destroy :: proc(c: ^Client) {
 	if c.conn.error_message != "" {
 		log("client pid %d: %s", c.pid, c.conn.error_message)
 	}
+	xwayland_client_destroyed(c)
 	loop_remove(&srv.loop, &c.watch)
 	wl.connection_destroy(c.conn)
 	for cl, i in srv.clients {

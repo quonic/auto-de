@@ -53,9 +53,13 @@ origin at the top left of the screen. Replies of `{"ok": true}` are written as *
     "x": 714, "y": 94, "width": 16, "height": 14, "window_id": 2, "enabled": true
   }],
   "pointer": {"x": 640, "y": 400, "window_id": 2, "buttons": 0},
-  "keyboard": {"window_id": 2, "modifiers": [], "keys_down": ""}
+  "keyboard": {"window_id": 2, "modifiers": [], "keys_down": ""},
+  "xwayland": {"display": ":2", "state": "ready"}   // display "" and state "off" without --xwayland
 }
 ```
+
+`xwayland.state` is `off`, `listening` (Xwayland starts on the first X client), `starting`,
+`ready`, or `failed`. See [USAGE.md](USAGE.md#x11-apps-xwayland).
 
 ## Mouse
 

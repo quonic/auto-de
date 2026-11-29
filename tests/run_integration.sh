@@ -229,4 +229,70 @@ echo "test: quit"
 ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status"
 SERVER_PID=
+
+# X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.
+x_hello() {
+	python3 -I - "$1" "${2:-fs}" <<'PY'
+import socket, struct, sys
+n, kind = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(5)
+s.connect(f"/tmp/.X11-unix/X{n}" if kind == "fs" else f"\0/tmp/.X11-unix/X{n}")
+s.sendall(b"l\0" + struct.pack("<HHHH", 11, 0, 0, 0) + b"\0\0")
+try:
+    h = s.recv(8)
+    print(h[0] if h else "EOF")
+except ConnectionResetError:  # closed with our request unread: refused
+    print("EOF")
+except socket.timeout:
+    print("TIMEOUT")
+PY
+}
+xwl_state() { ctl get_state | python3 -I -c "import json,sys; print(json.load(sys.stdin)['xwayland']['state'])"; }
+
+if command -v Xwayland >/dev/null; then
+	echo "test: Xwayland (lazy start, DISPLAY, restart, cleanup)"
+	"$AUTODE" run --size 640x480 --quiet --xwayland > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	XN=$(grep -o 'xdisplay=:[0-9]*' "$WORK/server.out" | cut -d: -f2)
+	[[ -n $XN ]] || fail "no xdisplay in the ready line"
+	[[ -f /tmp/.X$XN-lock ]] || fail "no lock file for :$XN"
+	[[ $(xwl_state) == listening ]] || fail "Xwayland started before any X client"
+	[[ $(x_hello "$XN" fs) == 1 ]] || fail "X client on :$XN not accepted (lazy start)"
+	[[ $(xwl_state) == ready ]] || fail "Xwayland not ready after the first X client"
+	[[ $(x_hello "$XN" abs) == 1 ]] || fail "X client on the abstract socket not accepted"
+	if command -v xprop >/dev/null; then
+		DISPLAY=:$XN xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' || fail "no _NET_SUPPORTING_WM_CHECK"
+	fi
+	EPID=$(ctl launch '{"command":["sh","-c","echo display=$DISPLAY"]}' | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	wait_output "$EPID" "display=:$XN" || fail "launched apps do not get DISPLAY=:$XN"
+	XPID=$(pgrep -f "^Xwayland :$XN ") || fail "no Xwayland process"
+	kill -9 "$XPID"
+	for _ in $(seq 50); do [[ $(xwl_state) == listening ]] && break; sleep 0.1; done
+	[[ $(xwl_state) == listening ]] || fail "not listening again after Xwayland died"
+	[[ $(x_hello "$XN" fs) == 1 ]] || fail "Xwayland did not restart"
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status (xwayland)"
+	SERVER_PID=
+	[[ ! -e /tmp/.X$XN-lock && ! -e /tmp/.X11-unix/X$XN ]] || fail "lock or socket of :$XN left behind"
+	pgrep -f "^Xwayland :$XN " >/dev/null && fail "Xwayland :$XN still running"
+
+	echo "test: Xwayland that fails to start"
+	mkdir -p "$WORK/fakebin"
+	printf '#!/bin/sh\nexit 1\n' > "$WORK/fakebin/Xwayland"
+	chmod +x "$WORK/fakebin/Xwayland"
+	PATH="$WORK/fakebin:$PATH" "$AUTODE" run --size 640x480 --quiet --xwayland > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	XN=$(grep -o 'xdisplay=:[0-9]*' "$WORK/server.out" | cut -d: -f2)
+	[[ $(x_hello "$XN" fs) == EOF ]] || fail "X client not refused after a failed start"
+	[[ $(xwl_state) == failed ]] || fail "state is not failed"
+	[[ $(x_hello "$XN" fs) == EOF ]] || fail "later X client not refused"
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status (failed xwayland)"
+	SERVER_PID=
+else
+	echo "skip: Xwayland tests (Xwayland not installed)"
+fi
 echo "all integration tests passed"

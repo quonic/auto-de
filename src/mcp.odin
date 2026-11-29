@@ -117,7 +117,7 @@ cmd_mcp :: proc(args: []string) -> int {
 		case (a == "--size" || a == "--config" || a == "--clock") && i + 1 < len(args):
 			append(&run_args, a, args[i + 1])
 			i += 1
-		case a == "--isolate-home" || a == "--nested":
+		case a == "--isolate-home" || a == "--nested" || a == "--xwayland":
 			append(&run_args, a)
 		case:
 			fmt.eprintfln("autode mcp: unknown option %q", a)
@@ -198,8 +198,12 @@ spawn_session :: proc(run_args: []string) -> (string, bool) {
 			if nl := strings.index_byte(line, '\n'); nl >= 0 {
 				line = line[:nl]
 				if c := strings.index(line, "control="); c >= 0 {
+					path := line[c + len("control="):]
+					if sp := strings.index_byte(path, ' '); sp >= 0 {
+						path = path[:sp] // more fields may follow (xdisplay=)
+					}
 					// Keep the pipe open so the session never gets EPIPE on stdout.
-					return strings.clone(line[c + len("control="):]), true
+					return strings.clone(path), true
 				}
 			}
 		}
