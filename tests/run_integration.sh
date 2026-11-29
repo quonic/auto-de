@@ -225,6 +225,10 @@ AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl get_state | grep -q '"but
 AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl quit >/dev/null
 wait "$NESTED_PID" || fail "nested exit"
 
+echo "test: launch x11=true needs Xwayland"
+OUT=$(ctl launch '{"command":["true"],"x11":true}' 2>&1) && fail "x11 launch without Xwayland must fail"
+grep -q 'needs Xwayland' <<< "$OUT" || fail "x11 launch error message: $OUT"
+
 echo "test: quit"
 ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status"
@@ -277,6 +281,124 @@ if command -v Xwayland >/dev/null; then
 	SERVER_PID=
 	[[ ! -e /tmp/.X$XN-lock && ! -e /tmp/.X11-unix/X$XN ]] || fail "lock or socket of :$XN left behind"
 	pgrep -f "^Xwayland :$XN " >/dev/null && fail "Xwayland :$XN still running"
+
+	echo "test: managed X windows (frame, placement, get_state, input)"
+	X11CLIENT=./build/x11_client
+	"$AUTODE" run --size 640x480 --clock 12:00 --quiet --xwayland > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	XN=$(grep -o 'xdisplay=:[0-9]*' "$WORK/server.out" | cut -d: -f2)
+	EPID=$(ctl launch '{"command":["sh","-c","echo wl=${WAYLAND_DISPLAY:-none} gdk=$GDK_BACKEND qt=$QT_QPA_PLATFORM sdl=$SDL_VIDEODRIVER"],"x11":true}' | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	wait_output "$EPID" "wl=none gdk=x11 qt=xcb sdl=x11" || fail "launch x11=true environment"
+	XA=$(ctl launch "{\"command\":[\"$X11CLIENT\"],\"x11\":true}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Auto DE X11 Client" match=exact timeout_ms=10000 | grep -q '"mapped":true' || fail "wait_for_window by title (X11)"
+	ctl wait_for_window app_id=autode.x11 match=exact timeout_ms=1000 >/dev/null || fail "wait_for_window by app_id (WM_CLASS)"
+	wait_output "$XA" 'drawn 320 240' || fail "X client did not draw"
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null || fail "wait_for_idle (X11)"
+	state_is "win(1)['backend'] == 'x11' and win(1)['pid'] == $XA and win(1)['focused'] and win(1)['decorations'] == 'server'" \
+		|| fail "X window in get_state (backend, pid, focus)"
+	state_is "win(1)['content'] == {'x': 20, 'y': 39, 'width': 320, 'height': 240} and (win(1)['x'], win(1)['y']) == (16, 16)" \
+		|| fail "X window not placed by the cascade"
+	wait_output "$XA" 'configure 320 240 20 39 synthetic' || fail "no synthetic ConfigureNotify with the screen position"
+	wait_output "$XA" 'keyboard_enter' || fail "X window did not get the X input focus"
+	check_golden x11_client_window
+	if command -v xprop >/dev/null; then
+		XID=$(DISPLAY=:$XN xprop -root _NET_ACTIVE_WINDOW | grep -o '0x[0-9a-f]*')
+		DISPLAY=:$XN xprop -id "$XID" WM_STATE | grep -q 'Normal' || fail "WM_STATE is not Normal"
+		DISPLAY=:$XN xprop -root _NET_CLIENT_LIST | grep -q "$XID" || fail "_NET_CLIENT_LIST"
+	fi
+
+	ctl mouse_click x=100 y=100 >/dev/null   # content starts at (20,39)
+	ctl type_text text='A!' >/dev/null
+	ctl key combo=ctrl+alt+x >/dev/null
+	for expect in 'button 1 pressed 80 61' 'button 1 released 80 61' 'key 42 pressed keycode 50 state 0' \
+			'key 30 pressed keycode 38 state 1' 'key 2 pressed keycode 10 state 1' 'key 45 pressed keycode 53 state 12'; do
+		wait_output "$XA" "$expect" || fail "X client did not receive: $expect"
+	done
+	ctl key_down key=b >/dev/null; sleep 0.7; ctl key_up key=b >/dev/null
+	wait_output "$XA" 'key 48 released' || fail "X client did not receive key b"
+	[[ $(ctl app_output pid="$XA" stream=stdout | grep -o 'key 48 pressed' | wc -l) == 1 ]] || fail "key repeat in the X client"
+
+	echo "test: focus between X and Wayland windows"
+	WP=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Way\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title=Way timeout_ms=5000 >/dev/null || fail "Wayland window next to X"
+	state_is "win(2)['focused'] and not win(1)['focused'] and d['keyboard']['window_id'] == 2" || fail "Wayland window not focused"
+	wait_output "$XA" 'keyboard_leave detail 3' || fail "X window kept the X input focus"
+	ctl mouse_click x=30 y=100 >/dev/null   # window 1 only (window 2's frame starts at x=40)
+	state_is "win(1)['focused'] and d['keyboard']['window_id'] == 1" || fail "click did not focus the X window"
+	ctl type_text text=z >/dev/null
+	wait_output "$XA" 'key 44 pressed' || fail "X window did not get keys after refocus"
+	ctl mouse_click x=355 y=295 >/dev/null   # window 2 only (window 1 is on top and ends at 344,283)
+	ctl type_text text=q >/dev/null
+	wait_output "$WP" 'key 16 pressed' || fail "Wayland window did not get keys"
+	ctl app_output pid="$XA" stream=stdout | grep -q 'key 16 pressed' && fail "X window got keys while a Wayland window was focused"
+	ctl close window_id=2 >/dev/null
+	for _ in $(seq 30); do state_is "len(d['windows']) == 1" && break; sleep 0.1; done
+	state_is "win(1)['focused']" || fail "X window not refocused after the Wayland window closed"
+
+	echo "test: move, resize, maximize, minimize X windows"
+	ctl move window_id=1 x=100 y=50 >/dev/null
+	wait_output "$XA" 'configure 320 240 104 73 synthetic' || fail "move did not reach the X client"
+	ctl resize window_id=1 width=200 height=150 >/dev/null
+	wait_output "$XA" 'drawn 200 150' || fail "resize did not reach the X client"
+	state_is "win(1)['content'] == {'x': 104, 'y': 73, 'width': 200, 'height': 150}" || fail "X window size after resize"
+	ctl maximize window_id=1 >/dev/null
+	wait_output "$XA" 'configure 632 425 4 23' || fail "maximize did not reach the X client"
+	state_is "win(1)['maximized'] and win(1)['content'] == {'x': 4, 'y': 23, 'width': 632, 'height': 425}" || fail "maximized X window"
+	if command -v xprop >/dev/null; then
+		DISPLAY=:$XN xprop -id "$XID" _NET_WM_STATE | grep -q '_NET_WM_STATE_MAXIMIZED_VERT' || fail "_NET_WM_STATE not maximized"
+	fi
+	ctl restore window_id=1 >/dev/null
+	state_is "not win(1)['maximized'] and win(1)['content'] == {'x': 104, 'y': 73, 'width': 200, 'height': 150}" || fail "restored X window"
+	ctl minimize window_id=1 >/dev/null
+	state_is "win(1)['minimized'] and not win(1)['focused']" || fail "minimize X window"
+	if command -v xprop >/dev/null; then
+		DISPLAY=:$XN xprop -id "$XID" WM_STATE | grep -q 'Iconic' || fail "WM_STATE is not Iconic when minimized"
+	fi
+	ctl focus window_id=1 >/dev/null
+	state_is "not win(1)['minimized'] and win(1)['focused']" || fail "restore from minimize"
+	if command -v xprop >/dev/null; then
+		DISPLAY=:$XN xprop -id "$XID" WM_STATE | grep -q 'Normal' || fail "WM_STATE is not Normal after restore"
+	fi
+
+	# Interactive resize from the bottom-right frame corner (frame 100,50 to 308,227).
+	ctl mouse_drag x1=306 y1=225 x2=346 y2=255 >/dev/null
+	wait_output "$XA" 'configure 240 180 104 73' || fail "frame resize did not reach the X client"
+	state_is "win(1)['content'] == {'x': 104, 'y': 73, 'width': 240, 'height': 180}" || fail "X window size after frame resize"
+
+	echo "test: close X window (WM_DELETE_WINDOW), WM_TAKE_FOCUS, no decorations"
+	ctl close window_id=1 >/dev/null
+	wait_output "$XA" 'close' || fail "X client did not get WM_DELETE_WINDOW"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+	state_is "len(d['windows']) == 0" || fail "closed X window still listed"
+	XT=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--take-focus\",\"--no-decorations\",\"--title\",\"TF\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title=TF timeout_ms=5000 >/dev/null || fail "take-focus window"
+	wait_output "$XT" 'take_focus' || fail "no WM_TAKE_FOCUS"
+	state_is "win(3)['decorations'] == 'client' and win(3)['x'] == win(3)['content']['x']" || fail "_MOTIF_WM_HINTS without decorations"
+	ctl close window_id=3 >/dev/null
+
+	echo "test: _NET_WM_MOVERESIZE moves an X window"
+	XM=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--drag-move\",\"--title\",\"Mover\",\"--size\",\"160x120\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	MOVER=$(ctl wait_for_window title=Mover timeout_ms=5000) || fail "drag-move window"
+	read -r MX MY < <(python3 -I -c "import json,sys; c=json.loads(sys.argv[1])['content']; print(c['x'], c['y'])" "$MOVER")
+	ctl mouse_drag x1=$((MX + 50)) y1=$((MY + 50)) x2=$((MX + 150)) y2=$((MY + 80)) >/dev/null
+	wait_output "$XM" 'moveresize' || fail "client did not send _NET_WM_MOVERESIZE"
+	state_is "[w for w in d['windows'] if w['title'] == 'Mover'][0]['content']['x'] == $((MX + 100))" || fail "_NET_WM_MOVERESIZE did not move the window"
+	ctl close window_id="$(python3 -I -c "import json,sys; print(json.loads(sys.argv[1])['id'])" "$MOVER")" >/dev/null
+
+	echo "test: X windows go away with Xwayland"
+	ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Second X\"]}" >/dev/null
+	SECOND=$(ctl wait_for_window title="Second X" timeout_ms=5000) || fail "second X window"
+	ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Stays\"]}" >/dev/null
+	ctl wait_for_window title=Stays timeout_ms=5000 >/dev/null || fail "Wayland window"
+	ctl focus window_id="$(python3 -I -c "import json,sys; print(json.loads(sys.argv[1])['id'])" "$SECOND")" >/dev/null   # focused X window goes away
+	kill -9 "$(pgrep -f "^Xwayland :$XN ")"
+	for _ in $(seq 50); do state_is "len(d['windows']) == 1" && break; sleep 0.1; done
+	state_is "len(d['windows']) == 1 and d['windows'][0]['title'] == 'Stays' and d['windows'][0]['focused']" \
+		|| fail "X windows still listed after Xwayland died"
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status (managed X windows)"
+	SERVER_PID=
 
 	echo "test: Xwayland that fails to start"
 	mkdir -p "$WORK/fakebin"

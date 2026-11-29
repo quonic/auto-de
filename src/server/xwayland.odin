@@ -331,12 +331,13 @@ xwayland_surface_requests := wl.Xwayland_Surface_V1_Requests {
 	destroy = proc(obj: ^wl.Object) {},
 }
 
-// From surface_commit: apply a pending serial.
+// From surface_commit: apply a pending serial, then let the window manager
+// map or unmap the paired X window.
 xwayland_surface_commit :: proc(s: ^Surface) {
-	if s.p_xwl_serial == 0 {
-		return
+	if s.p_xwl_serial != 0 {
+		s.xwl_serial = s.p_xwl_serial
+		s.p_xwl_serial = 0
+		xwm_surface_serial(s)
 	}
-	s.xwl_serial = s.p_xwl_serial
-	s.p_xwl_serial = 0
-	xwm_surface_serial(s)
+	xwm_surface_committed(s)
 }

@@ -87,7 +87,7 @@ wl_shm), `xdg.odin` (xdg-shell), `wm.odin` (window management, compositing), `sh
 `control.odin` (socket, `param_*` helpers, `reply*`), `methods*.odin` (control methods),
 `waits.odin`, `launcher.odin` (`spawn`, app and system children), `sockets.odin` (abstract
 sockets, socketpairs, X display locks), `xwayland.odin` (Xwayland process, lazy start,
-xwayland_shell_v1), `xwm.odin` (X11 window manager connection), `recorder.odin`, `nested.odin`, `dmabuf.odin`.
+xwayland_shell_v1), `xwm.odin` (X11 window manager connection), `xwm_window.odin` (managed X windows: the `X11_Window` backend), `recorder.odin`, `nested.odin`, `dmabuf.odin`.
 
 ## Common changes
 

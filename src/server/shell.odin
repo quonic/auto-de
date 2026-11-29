@@ -576,7 +576,10 @@ activate_element :: proc(e: ^Element) {
 }
 
 window_minimize :: proc(w: ^Window) {
-	w.minimized = true
+	if !w.minimized {
+		w.minimized = true
+		window_minimized_changed(w)
+	}
 	if w.activated {
 		w.activated = false
 		window_configure(w)

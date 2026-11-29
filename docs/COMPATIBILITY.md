@@ -11,6 +11,7 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
 | kitty | GLFW + EGL | linux-dmabuf (GPU) | server | |
 | Firefox | GTK 3 + WebRender | linux-dmabuf (GPU) | client | Subsurfaces + viewporter; `isolate_home` gives a fresh profile |
 | Chromium | Ozone/Wayland | linux-dmabuf (GPU) | server | Needs no flags; app_id `chromium-browser` |
+| xterm | X11 (Xwayland) | wl_shm | server | `--xwayland`; app_id `XTerm`; typing with Shift/Ctrl, close button |
 
 ## Known limitations
 
@@ -25,8 +26,15 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
   `wait_for_stable` compares screen pixels and still sees carets: give it a region without one.
 - **Synchronized subsurfaces** are applied immediately instead of with the parent commit
   (positions do wait for the parent). This can show a torn intermediate frame, never a wrong final one.
-- **No Xwayland**: X11-only apps don't run. Most toolkits pick Wayland automatically because
-  `DISPLAY` is unset and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set.
+- **X11 apps need `--xwayland`** (work in progress, see [USAGE.md](USAGE.md#x11-apps-xwayland)).
+  Without it, X11-only apps don't run; most toolkits pick Wayland automatically because
+  `DISPLAY` is unset and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set. With it,
+  X11 windows are managed like Wayland windows (xterm and the X test client are tested), but:
+  menus, tooltips and other override-redirect windows are not drawn yet; the clipboard is not
+  shared between X and Wayland apps yet; fullscreen requests (`_NET_WM_STATE_FULLSCREEN`) are
+  ignored, like on Wayland; positions requested by the app are ignored (cascade placement); a
+  window that hides itself and shows again gets a new window id. Xwayland's `xkbcomp` prints
+  warnings about our keymap (shown with `--debug`); they are harmless.
 - **Text input**: `type_text` covers ASCII with a US layout. Non-ASCII text can be pasted with
   `clipboard_set` + `ctrl+v`.
 - **No drag-and-drop** between apps (`start_drag` is cancelled), no touch, no tablets.
