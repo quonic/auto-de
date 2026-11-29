@@ -19,8 +19,8 @@ Config :: struct {
 }
 
 load_config :: proc(path: string) -> (cfg: Config, ok: bool) {
-	m, err, loaded := ini.load_map_from_path(path, context.allocator)
-	if err != nil || !loaded {
+	m, err := ini.load_map_from_path(path, context.allocator)
+	if err != nil {
 		return {}, false
 	}
 	if session, has := m["session"]; has {
