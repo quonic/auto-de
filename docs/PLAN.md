@@ -393,9 +393,10 @@ Notes (as built, `src/server/xwm_selection.odin`):
 - [ ] Compatibility matrix: xterm, gtk3-demo with `GDK_BACKEND=x11`, a Qt app on xcb. Then run
       the existing Wayland matrix again with `--xwayland` to confirm that no app changes backend.
 - [ ] COMPATIBILITY.md: X11 rows and known limitations (see below). Remove "No Xwayland".
-- [ ] X apps can open windows larger than the screen (gtk3-widget-factory: 1366x741 on a
-      1280x800 screen): Wayland apps get `configure_bounds`, X apps nothing. Decide whether the
-      WM should clamp the first ConfigureRequest to the work area.
+- [x] X apps can open windows larger than the screen (gtk3-widget-factory: 1366x741 on a
+      1280x800 screen): Wayland apps get `configure_bounds`, X apps nothing. Decided with the
+      user: no clamping (an app that does not fit, does not fit; its minimum size is respected);
+      instead the default screen is now 1920x1080, where most apps fit.
 - [ ] README, USAGE.md, `.claude/skills/autode/SKILL.md`, the `MCP_INSTRUCTIONS`, and the
       "Planned for later" list in AGENTS.md.
 
