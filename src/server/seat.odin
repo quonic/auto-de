@@ -318,17 +318,25 @@ pointer_button :: proc(button: u32, pressed: bool) {
 			if b == button { return }
 		}
 		append(&seat.buttons_down, button)
-		if shell_handle_button(button, true) {
-			return // consumed by the DE (taskbar, decorations, ...)
-		}
-		dismiss_popups_on_outside_click()
-		target := surface_at(seat.px, seat.py)
-		pointer_set_focus(target)
-		if len(seat.buttons_down) == 1 {
-			seat.grab_surface = target
-		}
-		if w := toplevel_of_surface(target); w != nil {
-			window_focus(w)
+		if menu := xwm_menu_outside_click(); menu != nil {
+			// An X menu is open: the press closes it (see xwm_menu_outside_click).
+			pointer_set_focus(menu)
+			if len(seat.buttons_down) == 1 {
+				seat.grab_surface = menu
+			}
+		} else {
+			if shell_handle_button(button, true) {
+				return // consumed by the DE (taskbar, decorations, ...)
+			}
+			dismiss_popups_on_outside_click()
+			target := surface_at(seat.px, seat.py)
+			pointer_set_focus(target)
+			if len(seat.buttons_down) == 1 {
+				seat.grab_surface = target
+			}
+			if w := toplevel_of_surface(target); w != nil {
+				window_focus(w)
+			}
 		}
 	} else {
 		found := false

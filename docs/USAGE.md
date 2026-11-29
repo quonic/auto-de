@@ -194,8 +194,8 @@ Pass it with `autode run --config autode.ini`. `exec` is split on whitespace and
 
 > [!NOTE]
 > Work in progress (milestone 9 in [PLAN.md](PLAN.md#milestone-9-xwayland)). X11 windows are
-> shown and managed like Wayland windows, and the clipboard is shared. Menus, tooltips and
-> other override-redirect windows of X apps are not drawn yet.
+> shown and managed like Wayland windows, menus and tooltips are drawn, and the clipboard is
+> shared. Compatibility testing with more X apps is still to come.
 
 ```sh
 autode run --xwayland --clock 12:00 &
@@ -217,6 +217,11 @@ autode ctl wait_for_window app_id=XTerm
   `get_state` marks them with `"backend": "x11"`. `title` comes from `_NET_WM_NAME`/`WM_NAME`,
   `app_id` from the class in `WM_CLASS` (`XTerm`, not `xterm`). Positions an app asks for are
   ignored: the cascade places every window, so screenshots are deterministic.
+- Menus, tooltips and dropdowns (override-redirect windows) are drawn at their own position
+  above all windows and the taskbar. They are not windows: they have no id, never take focus,
+  and `get_state.pointer.window_id` is `0` over them. Clicks inside them reach the app. While
+  an X menu is open, a click anywhere outside the app's windows (the desktop, the taskbar, a
+  Wayland window) only closes the menu, as on an X desktop.
 - `close` sends `WM_DELETE_WINDOW`, or disconnects the app when it does not support it.
   `minimize` sets `WM_STATE` to Iconic.
 - `get_state.xwayland` shows `{display, state}`. `state` is `listening` (not started),

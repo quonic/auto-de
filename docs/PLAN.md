@@ -1,7 +1,7 @@
 # Auto DE — Project Plan
 
 > Status (2026-11-29): milestones 1–8 implemented. Milestone 9 (Xwayland) is in progress:
-> 9.1–9.5 done, see [Milestone 9](#milestone-9-xwayland). See README.md and docs/COMPATIBILITY.md.
+> 9.1–9.8 done, see [Milestone 9](#milestone-9-xwayland). See README.md and docs/COMPATIBILITY.md.
 
 ## Context
 
@@ -378,23 +378,30 @@ Notes (as built, `src/server/xwm_selection.odin`):
 
 #### 9.8 Override-redirect windows
 
-- [ ] Override-redirect X windows (menus, tooltips, dropdowns) go into the overlay list at their
+- [x] Override-redirect X windows (menus, tooltips, dropdowns) go into the overlay list at their
       X position. They never take focus and get no frame or taskbar button.
-- [ ] Test: the X client opens an override-redirect window; golden screenshot; clicks reach it.
+- [x] Test: the X client opens an override-redirect window; golden screenshot; clicks reach it.
+- [x] A click outside an open X menu closes it. X apps grab the pointer while a menu is open,
+      but Xwayland only sees events on its own surfaces. While an override-redirect window
+      typed as a menu, dropdown or combo (`_NET_WM_WINDOW_TYPE`) is open, a press outside all
+      Xwayland surfaces goes to the menu's surface; X delivers it to the grabbing app, which
+      closes the menu. Tooltips are not menus, so they never swallow clicks. (`src/x11` gained
+      GrabPointer/UngrabPointer for the test client's `--popup-menu`.)
 
 #### 9.9 Compatibility and docs
 
 - [ ] Compatibility matrix: xterm, gtk3-demo with `GDK_BACKEND=x11`, a Qt app on xcb. Then run
       the existing Wayland matrix again with `--xwayland` to confirm that no app changes backend.
 - [ ] COMPATIBILITY.md: X11 rows and known limitations (see below). Remove "No Xwayland".
+- [x] X apps can open windows larger than the screen (gtk3-widget-factory: 1366x741 on a
+      1280x800 screen): Wayland apps get `configure_bounds`, X apps nothing. Decided with the
+      user: no clamping (an app that does not fit, does not fit; its minimum size is respected);
+      instead the default screen is now 1920x1080, where most apps fit.
 - [ ] README, USAGE.md, `.claude/skills/autode/SKILL.md`, the `MCP_INSTRUCTIONS`, and the
       "Planned for later" list in AGENTS.md.
 
 ### Known limitations to document
 
-- Clicking outside an open X menu (on the desktop or taskbar) does not close it: X pointer grabs
-  stop at the edge of Xwayland's surfaces. `zwp_xwayland_keyboard_grab` and pointer constraints
-  can come later.
 - Xwayland needs `xkbcomp` at run time to compile the keymap.
 - The first X app starts a few hundred milliseconds later, because Xwayland starts lazily.
 - No glamor: X OpenGL apps render in software.

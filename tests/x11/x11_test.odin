@@ -1064,3 +1064,25 @@ value_lists :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.values[0], 0xffffffff)
 	testing.expect_value(t, v.values[6], x11.STACK_ABOVE)
 }
+
+@(test)
+grab_pointer_encoding :: proc(t: ^testing.T) {
+	st: State
+	defer state_destroy(&st)
+	conn, f := make_ready(t, &st)
+	defer x11.connection_destroy(conn)
+	defer fake_destroy(&f)
+
+	x11.grab_pointer(conn, 0x400002, true, u16(x11.EVENT_MASK_BUTTON_PRESS | x11.EVENT_MASK_BUTTON_RELEASE))
+	x11.ungrab_pointer(conn, 99)
+	flush(t, conn, &f)
+	testing.expect_value(t, len(f.reqs), 2)
+	if len(f.reqs) != 2 {
+		return
+	}
+	expect_bytes(t, f.reqs[0].bytes, {
+		26, 1, 6, 0, 0x02, 0, 0x40, 0, 0x0c, 0, 1, 1,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	})
+	expect_bytes(t, f.reqs[1].bytes, {27, 0, 2, 0, 99, 0, 0, 0})
+}

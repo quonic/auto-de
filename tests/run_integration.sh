@@ -505,6 +505,39 @@ PY
 	state_is "[w for w in d['windows'] if w['title'] == 'Mover'][0]['content']['x'] == $((MX + 100))" || fail "_NET_WM_MOVERESIZE did not move the window"
 	ctl close window_id="$(python3 -I -c "import json,sys; print(json.loads(sys.argv[1])['id'])" "$MOVER")" >/dev/null
 
+	echo "test: override-redirect X windows (menus) are drawn on top"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+	# The popup (120x80 at 300,400) overlaps the taskbar: overlays are drawn above it.
+	XO=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Menu Owner\",\"--size\",\"160x120\",\"--override-redirect\",\"300,400\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Menu Owner" timeout_ms=5000 >/dev/null || fail "override-redirect owner window"
+	wait_output "$XO" 'popup_drawn 120 80' || fail "override-redirect popup not drawn by the client"
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+	state_is "len(d['windows']) == 1" || fail "override-redirect window listed as a window"
+	check_golden x11_override_redirect
+	ctl mouse_click x=320 y=420 >/dev/null
+	wait_output "$XO" 'popup_button 1 pressed 20 20' || fail "click did not reach the override-redirect window"
+	state_is "d['pointer']['window_id'] == 0 and d['windows'][0]['focused']" || fail "override-redirect window took focus"
+	ctl close window_id="$(ctl get_state | python3 -I -c "import json,sys; print(json.load(sys.stdin)['windows'][0]['id'])")" >/dev/null
+	wait_output "$XO" 'close' || fail "override-redirect owner did not close"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+	check_golden x11_override_redirect_gone
+
+	echo "test: a click outside an open X menu closes it"
+	XG=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Menu Grab\",\"--size\",\"160x120\",\"--override-redirect\",\"300,300\",\"--popup-menu\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Menu Grab" timeout_ms=5000 >/dev/null || fail "menu owner window"
+	wait_output "$XG" 'popup_grab 0' || fail "X menu did not grab the pointer"
+	ctl mouse_click target=taskbar.start >/dev/null
+	wait_output "$XG" 'popup_dismissed' || fail "click outside the X menu did not reach it"
+	state_is "not d['start_menu_open']" || fail "click outside an open X menu also reached the taskbar"
+	wait_output "$XG" 'popup_unmap' || fail "X menu did not close"
+	ctl mouse_click target=taskbar.start >/dev/null
+	state_is "d['start_menu_open']" || fail "taskbar click after the X menu closed"
+	ctl start_menu open=false >/dev/null
+	ctl close window_id="$(ctl get_state | python3 -I -c "import json,sys; print(json.load(sys.stdin)['windows'][0]['id'])")" >/dev/null
+	wait_output "$XG" 'close' || fail "menu owner did not close"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+
 	echo "test: X windows go away with Xwayland"
 	ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Second X\"]}" >/dev/null
 	SECOND=$(ctl wait_for_window title="Second X" timeout_ms=5000) || fail "second X window"
