@@ -41,4 +41,6 @@ all_interfaces := []^Interface{
 	&wp_cursor_shape_manager_v1_interface,
 	&wp_cursor_shape_device_v1_interface,
 	&wp_single_pixel_buffer_manager_v1_interface,
+	&xwayland_shell_v1_interface,
+	&xwayland_surface_v1_interface,
 }

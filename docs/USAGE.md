@@ -35,6 +35,7 @@ display `autode-N`, and scripts connect to the control socket
 | `--isolate-home` | Launch every app with a fresh, empty `HOME` |
 | `--nested` | Also show the session in a window on your desktop (view only) |
 | `--interactive` | Like `--nested`, and forward your mouse and keyboard into the session |
+| `--xwayland` | Run X11 apps through Xwayland (see [X11 apps](#x11-apps-xwayland)) |
 | `--quiet` | Do not echo the output of launched apps to the terminal |
 | `--debug` | Log all Wayland protocol traffic on stderr |
 | `-- command args...` | Launch this app when the session starts |
@@ -159,7 +160,8 @@ autode ctl launch '{"command":["./myapp"],"cwd":"/src/myapp","env":{"MYAPP_DEBUG
 - `command` is an argv array. (The MCP tool `launch_app` also accepts a string.)
 - Apps get `WAYLAND_DISPLAY` and the toolkit variables that make them use Wayland
   (`GDK_BACKEND`, `QT_QPA_PLATFORM`, `SDL_VIDEODRIVER`, `MOZ_ENABLE_WAYLAND`, ...). `DISPLAY`
-  is removed, because there is no Xwayland.
+  and `XAUTHORITY` are removed, unless the session runs with `--xwayland`: then `DISPLAY`
+  points to its X display.
 - `isolate_home: true` (or `autode run --isolate-home`) gives the app a fresh, empty `HOME`, so
   your own settings, profiles and recent files never leak into a test. The reply contains the
   `home` directory it used.
@@ -171,6 +173,7 @@ autode ctl launch '{"command":["./myapp"],"cwd":"/src/myapp","env":{"MYAPP_DEBUG
 ```ini
 [session]
 clock = 12:00              ; freeze the clock for deterministic screenshots
+xwayland = on              ; like --xwayland
 
 [app.1-terminal]           ; Start menu entries, sorted by section name
 name = Terminal
@@ -184,6 +187,29 @@ exec = kwrite
 Pass it with `autode run --config autode.ini`. `exec` is split on whitespace and honors
 `'...'` and `"..."` quoting. Without a config, the Start menu lists common apps found in
 `PATH`.
+
+## X11 apps (Xwayland)
+
+> [!NOTE]
+> Work in progress (milestone 9 in [PLAN.md](PLAN.md#milestone-9-xwayland)). X11 apps start
+> and run, but autode does not manage or draw their windows yet.
+
+```sh
+autode run --xwayland --clock 12:00 &
+# AUTODE_READY display=autode-0 control=/run/user/1000/autode-0.ctl xdisplay=:2
+```
+
+- autode reserves a free X display `:N` (lock file `/tmp/.XN-lock`, socket
+  `/tmp/.X11-unix/XN`) and adds `xdisplay=:N` to the ready line.
+- Xwayland starts on the first X connection, so sessions that run no X11 app pay nothing. It
+  runs rootless with wl_shm buffers (`-shm`, no GPU), and autode is its window manager.
+- Launched apps get `DISPLAY=:N`. Toolkits that support Wayland still pick Wayland, because
+  the Wayland variables are set too. To run an app as an X11 client, override them in `env`,
+  for example `GDK_BACKEND=x11` or `QT_QPA_PLATFORM=xcb`.
+- `get_state.xwayland` shows `{display, state}`. `state` is `listening` (not started),
+  `starting`, `ready`, or `failed` (Xwayland exited before it was ready; X clients are then
+  refused). If Xwayland dies later, autode listens again and restarts it on the next X client.
+- `--debug` shows Xwayland's own output.
 
 ## Record video
 

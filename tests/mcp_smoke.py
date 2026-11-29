@@ -70,4 +70,18 @@ print("ok: get_state + error reporting")
 
 proc.stdin.close()
 proc.wait(timeout=5)
+
+# The ready line gains xdisplay= with --xwayland; the control path must still parse.
+import shutil
+if shutil.which("Xwayland"):
+    proc = subprocess.Popen(["./build/autode", "mcp", "--xwayland"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
+    rpc("notifications/initialized", notify=True)
+    xw = text(tool("get_state"))["xwayland"]
+    assert xw["display"].startswith(":") and xw["state"] == "listening", xw
+    print("ok: --xwayland session", xw["display"])
+    proc.stdin.close()
+    proc.wait(timeout=5)
+
 print("mcp smoke test passed")

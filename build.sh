@@ -16,6 +16,7 @@ PROTOCOLS=(
 	protocols/viewporter.xml
 	protocols/cursor-shape-v1.xml
 	protocols/single-pixel-buffer-v1.xml
+	protocols/xwayland-shell-v1.xml
 )
 
 gen() {

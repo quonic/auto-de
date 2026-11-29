@@ -64,6 +64,7 @@ Linux only.
 | `src/main.odin` | `run` subcommand, argument parsing, usage text |
 | `src/ctl.odin` | `ctl` subcommand: socket discovery, `key=value` to JSON |
 | `src/mcp.odin` | `mcp` subcommand: `TOOLS` table (MCP name -> control method + JSON schema), `MCP_INSTRUCTIONS` |
+| `src/x11/` | X11 protocol client (async), used by the window manager for Xwayland and by tests |
 | `src/wl/` | Wire protocol runtime (`wire.odin`, `connection.odin`, `object.odin`), shared by server and client side |
 | `src/wl/proto_*.odin` | **Generated. Do not edit.** Produced by `tools/scanner` |
 | `src/render/` | Pure pixel operations: images, blending, bitmap font, bevel widgets. No server state |
@@ -84,7 +85,8 @@ wl_shm), `xdg.odin` (xdg-shell), `wm.odin` (window management, compositing), `sh
 (taskbar, Start menu, decorations, element ids), `seat.odin` + `keys.odin` (input),
 `control.odin` (socket, `param_*` helpers, `reply*`), `methods*.odin` (control methods),
 `waits.odin`, `launcher.odin` (`spawn`, app and system children), `sockets.odin` (abstract
-sockets, socketpairs, X display locks), `recorder.odin`, `nested.odin`, `dmabuf.odin`.
+sockets, socketpairs, X display locks), `xwayland.odin` (Xwayland process, lazy start,
+xwayland_shell_v1), `xwm.odin` (X11 window manager connection), `recorder.odin`, `nested.odin`, `dmabuf.odin`.
 
 ## Common changes
 

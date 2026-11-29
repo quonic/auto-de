@@ -89,6 +89,10 @@ State_Info :: struct {
 		modifiers: []string,
 		keys_down: string,
 	},
+	xwayland:  struct {
+		display: string, // ":N", "" when off
+		state:   string, // off | listening | starting | ready | failed
+	},
 }
 
 window_info :: proc(w: ^Window, z: int) -> Window_Info {
@@ -127,6 +131,8 @@ method_get_state :: proc(req: ^Request) {
 	st.elements = element_infos()
 	st.start_menu_open = shell.start_open
 	st.clock = shell.clock_text
+	st.xwayland.display = xwl.name
+	st.xwayland.state = xwayland_state_name()
 	st.pointer.x = int(seat.px)
 	st.pointer.y = int(seat.py)
 	if w := window_of_surface(seat.pointer_focus); w != nil { st.pointer.window_id = w.id }
