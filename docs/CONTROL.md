@@ -36,7 +36,7 @@ origin at the top left of the screen. Replies of `{"ok": true}` are written as *
 ```jsonc
 {
   "display": "autode-0",
-  "output": {"width": 1280, "height": 800},
+  "output": {"width": 1920, "height": 1080},
   "frame": 34,                       // frames rendered so far
   "clock": "12:00",
   "start_menu_open": false,

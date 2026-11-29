@@ -47,7 +47,7 @@ Repo today: only `README.md`.
 ```
 
 One binary, `autode`, with subcommands:
-- `autode run [--headless|--nested] [--size 1280x800] [--config autode.ini] [-- app args...]`
+- `autode run [--headless|--nested] [--size 1920x1080] [--config autode.ini] [-- app args...]`
 - `autode ctl <method> [json-params]` — one-shot client for shell scripts. Prints JSON; screenshots are written to `--out file.png`.
 - `autode mcp [--attach <ctl-socket>]` — MCP stdio server. By default it spawns its own headless `autode run` child, so an agent needs nothing else running.
 

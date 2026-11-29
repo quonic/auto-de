@@ -31,7 +31,7 @@ Skip this if you use the MCP tools: `autode mcp` starts its own session.
 ```sh
 cd <repo>; [ -x build/autode ] || ./build.sh       # build if needed
 export XDG_RUNTIME_DIR=$(mktemp -d /tmp/ade.XXXX)  # private and SHORT (socket path < 108 bytes)
-./build/autode run --size 1280x800 --clock 12:00 --quiet > "$XDG_RUNTIME_DIR/out" 2> "$XDG_RUNTIME_DIR/log" &
+./build/autode run --clock 12:00 --quiet > "$XDG_RUNTIME_DIR/out" 2> "$XDG_RUNTIME_DIR/log" &
 for i in $(seq 50); do grep -q AUTODE_READY "$XDG_RUNTIME_DIR/out" && break; sleep 0.1; done
 cat "$XDG_RUNTIME_DIR/out"   # AUTODE_READY display=autode-0 control=/tmp/ade.XXXX/autode-0.ctl
 ```
