@@ -171,7 +171,7 @@ method_wait_simple :: proc(req: ^Request) {
 	w.quiet_ns = i64(quiet) * 1_000_000
 	w.strict, _ = param_bool(req, "strict")
 	w.blinks_at_start = srv.blinks_ignored
-	w.region = render.image_rect(&srv.fb)
+	w.region = screen_rect() // logical, converted when hashed
 	if id, ok := param_int(req, "window_id"); ok {
 		win := find_window(u32(id))
 		if win == nil {
@@ -210,7 +210,7 @@ waiter_area :: proc(w: ^Waiter) -> render.Rect {
 }
 
 waiter_hash :: proc(w: ^Waiter) -> u64 {
-	r := render.rect_intersect(waiter_area(w), render.image_rect(&srv.fb))
+	r := capture_rect(waiter_area(w))
 	h: u64 = 0xcbf29ce484222325
 	for y in r.y ..< r.y + r.h {
 		for p in srv.fb.pixels[y * srv.fb.width + r.x:][:r.w] {

@@ -24,7 +24,7 @@ Recorder :: struct {
 	kind:        Recorder_Kind,
 	path:        string,
 	fps:         int,
-	area:        render.Rect, // fixed for the whole recording (even size)
+	area:        render.Rect, // physical; size fixed for the whole recording (even)
 	window_id:   u32,         // follow this window's position (size fixed at start)
 	cursor:      bool,        // draw the pointer into frames
 	timer:       Watch,
@@ -62,7 +62,7 @@ method_record_start :: proc(req: ^Request) {
 	if !has_fps { fps = 30 }
 	fps = clamp(fps, 1, 60)
 
-	area := render.image_rect(&srv.fb)
+	area := screen_rect() // logical
 	window_id: u32
 	if id, has := param_int(req, "window_id"); has {
 		w := find_window(u32(id))
@@ -82,12 +82,14 @@ method_record_start :: proc(req: ^Request) {
 		area = {x, y, wd, ht}
 	}
 	if window_id == 0 {
-		area = render.rect_intersect(area, render.image_rect(&srv.fb))
+		area = render.rect_intersect(area, screen_rect())
 	}
+	// A window is not clipped: it can move, and the parts outside the screen are black.
+	pa := capture_rect(area, clip = false)
 	// Encoders want even dimensions (yuv420p).
-	area.w &~= 1
-	area.h &~= 1
-	if area.w < 2 || area.h < 2 {
+	pa.w &~= 1
+	pa.h &~= 1
+	if pa.w < 2 || pa.h < 2 {
 		reply_error(req, "recording area is empty")
 		return
 	}
@@ -110,7 +112,7 @@ method_record_start :: proc(req: ^Request) {
 		kind      = kind,
 		path      = strings.clone(path),
 		fps       = fps,
-		area      = area,
+		area      = pa,
 		window_id = window_id,
 		cursor    = has_cursor ? cursor : true,
 	}
@@ -130,7 +132,8 @@ method_record_start :: proc(req: ^Request) {
 	rec.timer = Watch{fd = tfd, callback = on_record_tick}
 	loop_add(&srv.loop, &rec.timer, {.IN})
 	rec.start_ns = now_ns()
-	reply(req, struct { path: string, fps: int, x, y, width, height: int }{rec.path, fps, area.x, area.y, area.w, area.h})
+	// x, y: logical position; width, height: the frame size of the video (physical).
+	reply(req, struct { path: string, fps: int, x, y, width, height: int }{rec.path, fps, area.x, area.y, pa.w, pa.h})
 }
 
 param_nested_int :: proc(req: ^Request, obj_key, key: string) -> (int, bool) {
@@ -198,8 +201,8 @@ current_record_area :: proc() -> render.Rect {
 	if rec.window_id != 0 {
 		if w := find_window(rec.window_id); w != nil && window_visible(w) {
 			f := window_frame_rect(w)
-			a.x = f.x
-			a.y = f.y
+			a.x = phys(f.x)
+			a.y = phys(f.y)
 		}
 	}
 	return a
@@ -249,10 +252,11 @@ on_record_tick :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 	rec.frames += 1
 }
 
+// Copy the physical area a of the framebuffer into dst.
 copy_area :: proc(dst: []u32, a: render.Rect) {
 	defer if rec.cursor {
 		img := render.Image{width = a.w, height = a.h, pixels = dst}
-		draw_cursor(&img, int(seat.px) - a.x, int(seat.py) - a.y)
+		draw_cursor(capture_canvas(&img, a), int(seat.px), int(seat.py))
 	}
 	for y in 0 ..< a.h {
 		row := dst[y * a.w:][:a.w]

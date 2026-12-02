@@ -159,7 +159,7 @@ subsurfaces_parent_committed :: proc(p: ^Surface) {
 // Surface size and drawing (viewport + buffer scale aware)
 // ---------------------------------------------------------------------------
 
-// Size of a surface in screen pixels.
+// Size of a surface in logical pixels.
 surface_size :: proc(s: ^Surface) -> (int, int) {
 	if !s.has_content {
 		return 0, 0
@@ -174,13 +174,19 @@ surface_size :: proc(s: ^Surface) -> (int, int) {
 	return s.texture.width / scale, s.texture.height / scale
 }
 
-draw_surface :: proc(dst: ^render.Image, s: ^Surface, x, y: int, clip: render.Rect) {
+// Draw a surface with its top-left at logical (x, y). It is placed at phys(x), and
+// its destination size is phys_size of its logical size: a buffer of exactly that
+// size is copied 1:1, any other buffer is scaled.
+draw_surface :: proc(cv: render.Canvas, s: ^Surface, x, y: int) {
 	if !s.has_content {
 		return
 	}
 	w, h := surface_size(s)
-	if s.vp_src.w <= 0 && w == s.texture.width && h == s.texture.height {
-		render.blit(dst, &s.texture, x, y, clip)
+	dx, dy := render.canvas_point(cv, x, y)
+	dw, dh := phys_size(w, h)
+	clip := render.image_rect(cv.img)
+	if s.vp_src.w <= 0 && dw == s.texture.width && dh == s.texture.height {
+		render.blit(cv.img, &s.texture, dx, dy, clip)
 		return
 	}
 	scale := f64(max(s.scale, 1))
@@ -188,20 +194,20 @@ draw_surface :: proc(dst: ^render.Image, s: ^Surface, x, y: int, clip: render.Re
 	if s.vp_src.w > 0 {
 		sx, sy, sw, sh = s.vp_src.x * scale, s.vp_src.y * scale, s.vp_src.w * scale, s.vp_src.h * scale
 	}
-	render.blit_scaled(dst, &s.texture, sx, sy, sw, sh, x, y, w, h, clip)
+	render.blit_scaled(cv.img, &s.texture, sx, sy, sw, sh, dx, dy, dw, dh, clip)
 }
 
-// Draw a surface and its subsurfaces in stacking order.
-draw_surface_tree :: proc(dst: ^render.Image, s: ^Surface, x, y: int, clip: render.Rect) {
+// Draw a surface and its subsurfaces in stacking order (x, y logical).
+draw_surface_tree :: proc(cv: render.Canvas, s: ^Surface, x, y: int) {
 	if len(s.stack) == 0 {
-		draw_surface(dst, s, x, y, clip)
+		draw_surface(cv, s, x, y)
 		return
 	}
 	for c in s.stack {
 		if c == s {
-			draw_surface(dst, s, x, y, clip)
+			draw_surface(cv, s, x, y)
 		} else if c.sub != nil {
-			draw_surface_tree(dst, c, x + c.sub.x, y + c.sub.y, clip)
+			draw_surface_tree(cv, c, x + c.sub.x, y + c.sub.y)
 		}
 	}
 }

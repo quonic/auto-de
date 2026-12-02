@@ -401,24 +401,25 @@ on_frame_timer :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 }
 
 // Compose the whole screen: desktop, windows (with frames), taskbar, popups, start menu.
+// This and the shell drawing it calls are the render pass: the only code that draws
+// into the physical framebuffer. It works in logical coordinates through the canvas.
 render_frame :: proc() {
-	fb := &srv.fb
-	full := render.image_rect(fb)
+	cv := screen_canvas()
 	shell_layout()
-	render.fill_rect(fb, full, render.C_DESKTOP)
+	render.fill_rect(cv.img, render.image_rect(cv.img), render.C_DESKTOP)
 
 	for w in srv.windows {
 		if !window_visible(w) {
 			continue
 		}
 		if w.ssd {
-			shell_draw_frame(w)
+			shell_draw_frame(cv, w)
 		}
 		s := window_surface(w)
 		x, y, _ := surface_screen_pos(s)
-		draw_surface_tree(fb, s, x, y, full)
+		draw_surface_tree(cv, s, x, y)
 	}
-	shell_draw_taskbar()
+	shell_draw_taskbar(cv)
 	for o in srv.overlays {
 		s := overlay_surface(o)
 		if s == nil {
@@ -426,8 +427,8 @@ render_frame :: proc() {
 		}
 		x, y, ok := surface_screen_pos(s)
 		if ok {
-			draw_surface_tree(fb, s, x, y, full)
+			draw_surface_tree(cv, s, x, y)
 		}
 	}
-	shell_draw_start_menu()
+	shell_draw_start_menu(cv)
 }

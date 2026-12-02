@@ -56,7 +56,7 @@ image_rect :: proc(img: ^Image) -> Rect {
 	return {0, 0, img.width, img.height}
 }
 
-fill_rect :: proc(dst: ^Image, r: Rect, color: u32) {
+image_fill_rect :: proc(dst: ^Image, r: Rect, color: u32) {
 	c := rect_intersect(r, image_rect(dst))
 	for y in c.y ..< c.y + c.h {
 		row := dst.pixels[y * dst.width + c.x:][:c.w]
@@ -67,11 +67,11 @@ fill_rect :: proc(dst: ^Image, r: Rect, color: u32) {
 }
 
 // Draw a 1px rectangle outline.
-stroke_rect :: proc(dst: ^Image, r: Rect, color: u32) {
-	fill_rect(dst, {r.x, r.y, r.w, 1}, color)
-	fill_rect(dst, {r.x, r.y + r.h - 1, r.w, 1}, color)
-	fill_rect(dst, {r.x, r.y, 1, r.h}, color)
-	fill_rect(dst, {r.x + r.w - 1, r.y, 1, r.h}, color)
+image_stroke_rect :: proc(dst: ^Image, r: Rect, color: u32) {
+	image_fill_rect(dst, {r.x, r.y, r.w, 1}, color)
+	image_fill_rect(dst, {r.x, r.y + r.h - 1, r.w, 1}, color)
+	image_fill_rect(dst, {r.x, r.y, 1, r.h}, color)
+	image_fill_rect(dst, {r.x + r.w - 1, r.y, 1, r.h}, color)
 }
 
 // Premultiplied "over": dst = src + dst * (1 - src.a)

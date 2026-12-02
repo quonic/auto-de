@@ -22,7 +22,7 @@ Bevel :: enum {
 }
 
 // Draw a 3D border inside r (does not fill the interior).
-draw_bevel :: proc(dst: ^Image, r: Rect, kind: Bevel) {
+draw_bevel :: proc(cv: Canvas, r: Rect, kind: Bevel) {
 	tl_outer, tl_inner, br_outer, br_inner: u32
 	two := true
 	switch kind {
@@ -38,21 +38,21 @@ draw_bevel :: proc(dst: ^Image, r: Rect, kind: Bevel) {
 		two = false
 	}
 	// bottom/right first so top/left win at the corners
-	fill_rect(dst, {r.x, r.y + r.h - 1, r.w, 1}, br_outer)
-	fill_rect(dst, {r.x + r.w - 1, r.y, 1, r.h}, br_outer)
-	fill_rect(dst, {r.x, r.y, r.w - 1, 1}, tl_outer)
-	fill_rect(dst, {r.x, r.y, 1, r.h - 1}, tl_outer)
+	fill_rect(cv, {r.x, r.y + r.h - 1, r.w, 1}, br_outer)
+	fill_rect(cv, {r.x + r.w - 1, r.y, 1, r.h}, br_outer)
+	fill_rect(cv, {r.x, r.y, r.w - 1, 1}, tl_outer)
+	fill_rect(cv, {r.x, r.y, 1, r.h - 1}, tl_outer)
 	if two && r.w > 2 && r.h > 2 {
 		i := Rect{r.x + 1, r.y + 1, r.w - 2, r.h - 2}
-		fill_rect(dst, {i.x, i.y + i.h - 1, i.w, 1}, br_inner)
-		fill_rect(dst, {i.x + i.w - 1, i.y, 1, i.h}, br_inner)
-		fill_rect(dst, {i.x, i.y, i.w - 1, 1}, tl_inner)
-		fill_rect(dst, {i.x, i.y, 1, i.h - 1}, tl_inner)
+		fill_rect(cv, {i.x, i.y + i.h - 1, i.w, 1}, br_inner)
+		fill_rect(cv, {i.x + i.w - 1, i.y, 1, i.h}, br_inner)
+		fill_rect(cv, {i.x, i.y, i.w - 1, 1}, tl_inner)
+		fill_rect(cv, {i.x, i.y, 1, i.h - 1}, tl_inner)
 	}
 }
 
 // Horizontal gradient between two colors.
-fill_gradient_h :: proc(dst: ^Image, r: Rect, from, to: u32) {
+fill_gradient_h :: proc(cv: Canvas, r: Rect, from, to: u32) {
 	if r.w <= 0 {
 		return
 	}
@@ -64,16 +64,16 @@ fill_gradient_h :: proc(dst: ^Image, r: Rect, from, to: u32) {
 			return ((ca * (255 - t) + cb * t) / 255) << shift
 		}
 		c := 0xff000000 | lerp(from, to, t, 16) | lerp(from, to, t, 8) | lerp(from, to, t, 0)
-		fill_rect(dst, {r.x + i, r.y, 1, r.h}, c)
+		fill_rect(cv, {r.x + i, r.y, 1, r.h}, c)
 	}
 }
 
 // Draw a monochrome pattern given as strings ('#' = set pixel).
-draw_pattern :: proc(dst: ^Image, x, y: int, pattern: []string, color: u32) {
+draw_pattern :: proc(cv: Canvas, x, y: int, pattern: []string, color: u32) {
 	for row, ry in pattern {
 		for i in 0 ..< len(row) {
 			if row[i] == '#' {
-				fill_rect(dst, {x + i, y + ry, 1, 1}, color)
+				fill_rect(cv, {x + i, y + ry, 1, 1}, color)
 			}
 		}
 	}
@@ -127,9 +127,9 @@ GLYPH_CLOSE := []string {
 }
 
 // 16x14 caption button with a centered glyph.
-draw_caption_button :: proc(dst: ^Image, r: Rect, glyph: Caption_Glyph, pressed: bool) {
-	fill_rect(dst, r, C_FACE)
-	draw_bevel(dst, r, pressed ? .Sunken : .Raised)
+draw_caption_button :: proc(cv: Canvas, r: Rect, glyph: Caption_Glyph, pressed: bool) {
+	fill_rect(cv, r, C_FACE)
+	draw_bevel(cv, r, pressed ? .Sunken : .Raised)
 	pattern: []string
 	switch glyph {
 	case .Minimize: pattern = GLYPH_MINIMIZE
@@ -140,7 +140,7 @@ draw_caption_button :: proc(dst: ^Image, r: Rect, glyph: Caption_Glyph, pressed:
 	pw := len(pattern[0])
 	ph := len(pattern)
 	off := pressed ? 1 : 0
-	draw_pattern(dst, r.x + (r.w - pw) / 2 + off, r.y + (r.h - ph) / 2 + off, pattern, C_BLACK)
+	draw_pattern(cv, r.x + (r.w - pw) / 2 + off, r.y + (r.h - ph) / 2 + off, pattern, C_BLACK)
 }
 
 // Default arrow cursor: '#' outline (black), '.' fill (white). Hotspot (0, 0).
@@ -164,19 +164,19 @@ CURSOR_ARROW := []string {
 	"      ##",
 }
 
-draw_arrow_cursor :: proc(dst: ^Image, x, y: int) {
+draw_arrow_cursor :: proc(cv: Canvas, x, y: int) {
 	for row, ry in CURSOR_ARROW {
 		for i in 0 ..< len(row) {
 			switch row[i] {
-			case '#': fill_rect(dst, {x + i, y + ry, 1, 1}, C_BLACK)
-			case '.': fill_rect(dst, {x + i, y + ry, 1, 1}, C_WHITE)
+			case '#': fill_rect(cv, {x + i, y + ry, 1, 1}, C_BLACK)
+			case '.': fill_rect(cv, {x + i, y + ry, 1, 1}, C_WHITE)
 			}
 		}
 	}
 }
 
 // Vertical gradient between two colors (top to bottom).
-fill_gradient_v :: proc(dst: ^Image, r: Rect, from, to: u32) {
+fill_gradient_v :: proc(cv: Canvas, r: Rect, from, to: u32) {
 	if r.h <= 0 {
 		return
 	}
@@ -188,7 +188,7 @@ fill_gradient_v :: proc(dst: ^Image, r: Rect, from, to: u32) {
 			return ((ca * (255 - t) + cb * t) / 255) << shift
 		}
 		c := 0xff000000 | lerp(from, to, t, 16) | lerp(from, to, t, 8) | lerp(from, to, t, 0)
-		fill_rect(dst, {r.x, r.y + i, r.w, 1}, c)
+		fill_rect(cv, {r.x, r.y + i, r.w, 1}, c)
 	}
 }
 
@@ -209,6 +209,30 @@ CURSOR_IBEAM := []string {
 	"###.###",
 }
 
-draw_ibeam_cursor :: proc(dst: ^Image, x, y: int) {
-	draw_pattern(dst, x - 3, y - 6, CURSOR_IBEAM, C_BLACK)
+draw_ibeam_cursor :: proc(cv: Canvas, x, y: int) {
+	draw_pattern(cv, x - 3, y - 6, CURSOR_IBEAM, C_BLACK)
+}
+
+// Checkerboard: `color` on every logical pixel (x, y) of r where x - r.x + y is even
+// (the pressed look of the active taskbar button). Other pixels are not touched.
+draw_checker :: proc(cv: Canvas, r: Rect, color: u32) {
+	if cv.scale120 == SCALE_1 {
+		c := rect_intersect(canvas_rect(cv, r), image_rect(cv.img))
+		for py in c.y ..< c.y + c.h {
+			row := cv.img.pixels[py * cv.img.width:][:cv.img.width]
+			x := r.x + ((py + cv.oy) & 1) // logical (= screen) x
+			if x < c.x + cv.ox {
+				x += (c.x + cv.ox - x + 1) &~ 1
+			}
+			for ; x < c.x + cv.ox + c.w; x += 2 {
+				row[x - cv.ox] = color
+			}
+		}
+		return
+	}
+	for y in r.y ..< r.y + r.h {
+		for x := r.x + (y & 1); x < r.x + r.w; x += 2 {
+			fill_rect(cv, {x, y, 1, 1}, color)
+		}
+	}
 }

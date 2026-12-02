@@ -69,7 +69,7 @@ Linux only.
 | `src/x11/` | X11 protocol client (async), used by the window manager for Xwayland and by tests |
 | `src/wl/` | Wire protocol runtime (`wire.odin`, `connection.odin`, `object.odin`), shared by server and client side |
 | `src/wl/proto_*.odin` | **Generated. Do not edit.** Produced by `tools/scanner` |
-| `src/render/` | Pure pixel operations: images, blending, bitmap font, bevel widgets. No server state |
+| `src/render/` | Pure pixel operations: images, blending, bitmap font, bevel widgets, the scale math and `Canvas` (logical coordinates on a physical image). No server state |
 | `src/server/` | Compositor, desktop and automation, in **one package** on purpose (Odin forbids import cycles) |
 | `tools/scanner/` | Protocol XML to Odin generator |
 | `tools/fontgen.py` | BDF to `src/render/font_data.odin` (already generated; run it only to change the font) |
@@ -83,7 +83,7 @@ Linux only.
 | `tests/run_integration.sh`, `tests/golden/` | Scripted end-to-end tests and golden screenshots |
 | `tests/mcp_smoke.py` | Drives `autode mcp` over stdio |
 
-Important files in `src/server/`: `server.odin` (globals, clients), `surface.odin` (surfaces,
+Important files in `src/server/`: `server.odin` (globals, clients), `scale.odin` (output scale, logical to physical helpers), `surface.odin` (surfaces,
 wl_shm), `xdg.odin` (xdg-shell), `wm.odin` (window management, compositing), `shell.odin`
 (taskbar, Start menu, decorations, element ids), `seat.odin` + `keys.odin` (input),
 `control.odin` (socket, `param_*` helpers, `reply*`), `methods*.odin` (control methods),

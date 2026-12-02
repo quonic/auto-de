@@ -53,8 +53,10 @@ Server :: struct {
 	globals:        [dynamic]Global,
 	debug:          bool,
 
-	width, height:  int,
-	fb:             render.Image,
+	width, height:  int, // logical output size (--size)
+	scale120:       int, // output scale in 120ths (120 = 1); see scale.odin
+	phys_w, phys_h: int, // physical output size: the framebuffer
+	fb:             render.Image, // phys_w x phys_h; only the render pass and capture paths use it
 	damaged:        bool,
 	frame_count:    u64,
 	last_commit_ns: i64,   // any commit
@@ -91,9 +93,10 @@ log :: proc(format: string, args: ..any) {
 run :: proc(opts: Options) -> int {
 	srv.width = opts.width
 	srv.height = opts.height
+	set_scale120(render.SCALE_1)
 	srv.debug = opts.debug
 	echo_app_output = !opts.quiet
-	srv.fb = render.image_make(srv.width, srv.height)
+	srv.fb = render.image_make(srv.phys_w, srv.phys_h)
 
 	dir, found := os.lookup_env("XDG_RUNTIME_DIR", context.allocator)
 	if !found || dir == "" {
