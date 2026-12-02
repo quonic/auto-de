@@ -21,6 +21,8 @@
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
 //   --copy TEXT:   own the selection with TEXT (a wl_data_source with text mime types);
 //                  prints "copy_set", "copy_send <mime>" per transfer, "copy_cancelled"
+//   --subsurface:  two subsurfaces (see add_subsurfaces) with input regions: none on
+//                  "sub1", the right half of "sub2"; pointer_enter on one of them adds its name
 package test_client
 
 import "core:fmt"
@@ -51,6 +53,8 @@ App :: struct {
 	frame_no:   int,
 	anim_x:     int,
 	surface:    ^wl.Object,
+	sub1:       ^wl.Object, // --subsurface surfaces, named in pointer_enter
+	sub2:       ^wl.Object,
 	xdg:        ^wl.Object,
 	toplevel:   ^wl.Object,
 	width:      int,
@@ -163,7 +167,13 @@ seat_events := wl.Wl_Seat_Events {
 
 pointer_events := wl.Wl_Pointer_Events {
 	enter = proc(obj: ^wl.Object, serial: u32, surface: ^wl.Object, x, y: wl.Fixed) {
-		emit("pointer_enter %d %d", wl.fixed_to_int(x), wl.fixed_to_int(y))
+		name := ""
+		if surface != nil && surface == app.sub1 {
+			name = " sub1"
+		} else if surface != nil && surface == app.sub2 {
+			name = " sub2"
+		}
+		emit("pointer_enter %d %d%s", wl.fixed_to_int(x), wl.fixed_to_int(y), name)
 	},
 	leave = proc(obj: ^wl.Object, serial: u32, surface: ^wl.Object) {
 		emit("pointer_leave")
@@ -307,6 +317,8 @@ draw :: proc(w, h: int) {
 // Subsurface 1: a single-pixel yellow buffer stretched to 60x40 by a viewport at (20,20).
 // Subsurface 2: the shm test pattern cropped (viewport source) to its green quadrant,
 // scaled to 40x40, placed below subsurface 1 at (60,40) (overlapping it).
+// Input: subsurface 1 has an empty input region (the pointer goes through it, as with
+// Firefox's content subsurface); subsurface 2 takes input only on its right half.
 add_subsurfaces :: proc() {
 	if app.subcomp == nil || app.viewporter == nil || app.spb == nil {
 		emit("error missing subsurface protocols")
@@ -318,8 +330,12 @@ add_subsurfaces :: proc() {
 	buf := wl.wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(app.spb, 0xffffffff, 0xffffffff, 0, 0xffffffff)
 	vp1 := wl.wp_viewporter_get_viewport(app.viewporter, s1)
 	wl.wp_viewport_set_destination(vp1, 60, 40)
+	empty := wl.wl_compositor_create_region(app.compositor)
+	wl.wl_surface_set_input_region(s1, empty)
+	wl.wl_region_destroy(empty)
 	wl.wl_surface_attach(s1, buf, 0, 0)
 	wl.wl_surface_commit(s1)
+	app.sub1 = s1
 
 	s2 := wl.wl_compositor_create_surface(app.compositor)
 	sub2 := wl.wl_subcompositor_get_subsurface(app.subcomp, s2, app.surface)
@@ -343,8 +359,14 @@ add_subsurfaces :: proc() {
 	wl.wl_shm_pool_destroy(pool)
 	vp2 := wl.wp_viewporter_get_viewport(app.viewporter, s2)
 	wl.wp_viewport_set_source(vp2, wl.fixed_from_int(i32(app.drawn_w / 2 + 10)), wl.fixed_from_int(10), wl.fixed_from_int(40), wl.fixed_from_int(40))
+	right := wl.wl_compositor_create_region(app.compositor)
+	wl.wl_region_add(right, 0, 0, 40, 40)
+	wl.wl_region_subtract(right, 0, 0, 20, 40)
+	wl.wl_surface_set_input_region(s2, right)
+	wl.wl_region_destroy(right)
 	wl.wl_surface_attach(s2, b2, 0, 0)
 	wl.wl_surface_commit(s2)
+	app.sub2 = s2
 	// Positions and stacking apply on the parent's commit.
 	wl.wl_surface_commit(app.surface)
 	emit("subsurfaces")

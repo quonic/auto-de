@@ -250,7 +250,10 @@ surface_tree_at :: proc(s: ^Surface, x, y: int, px, py: f64) -> ^Surface {
 	}
 	w, h := surface_size(s)
 	if s.has_content && render.rect_contains({x, y, w, h}, int(px), int(py)) {
-		return s
+		lx, ly := int(px) - x, int(py) - y
+		if surface_accepts_input(s, lx, ly) {
+			return s
+		}
 	}
 	return nil
 }

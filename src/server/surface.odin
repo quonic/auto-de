@@ -52,6 +52,39 @@ Surface :: struct {
 	vp_dst_w:     int,
 	vp_dst_h:     int,
 	fractional:   ^wl.Object, // wp_fractional_scale_v1 (fractional.odin)
+
+	// input region (pending -> current on commit); unset = the whole surface
+	p_input:      [dynamic]Region_Op,
+	p_input_set:  bool,
+	p_input_new:  bool,
+	input:        [dynamic]Region_Op,
+	input_set:    bool,
+}
+
+// A wl_region is kept as the list of its add/subtract requests; a point is in
+// the region if the last rectangle that contains it was added.
+Region_Op :: struct {
+	rect: render.Rect,
+	add:  bool,
+}
+
+Region :: struct {
+	ops: [dynamic]Region_Op,
+}
+
+region_contains :: proc(ops: []Region_Op, x, y: int) -> bool {
+	inside := false
+	for op in ops {
+		if render.rect_contains(op.rect, x, y) {
+			inside = op.add
+		}
+	}
+	return inside
+}
+
+// Whether a surface-local point accepts pointer input (wl_surface.set_input_region).
+surface_accepts_input :: proc(s: ^Surface, x, y: int) -> bool {
+	return !s.input_set || region_contains(s.input[:], x, y)
 }
 
 surface_from :: proc(obj: ^wl.Object) -> ^Surface {
@@ -77,13 +110,27 @@ compositor_requests := wl.Wl_Compositor_Requests {
 		append(&srv.surfaces, s)
 	},
 	create_region = proc(obj: ^wl.Object, id: ^wl.Object) {
-		// Regions are accepted but not used yet (input/opaque regions).
+		// Input regions are used for hit testing; opaque regions are ignored.
+		id.data = new(Region)
 		id.handlers = &region_requests
+		id.on_destroy = proc(obj: ^wl.Object) {
+			r := (^Region)(obj.data)
+			delete(r.ops)
+			free(r)
+		}
 	},
 }
 
 region_requests := wl.Wl_Region_Requests {
 	destroy = proc(obj: ^wl.Object) {},
+	add = proc(obj: ^wl.Object, x: i32, y: i32, width: i32, height: i32) {
+		r := (^Region)(obj.data)
+		append(&r.ops, Region_Op{{int(x), int(y), int(width), int(height)}, true})
+	},
+	subtract = proc(obj: ^wl.Object, x: i32, y: i32, width: i32, height: i32) {
+		r := (^Region)(obj.data)
+		append(&r.ops, Region_Op{{int(x), int(y), int(width), int(height)}, false})
+	},
 }
 
 surface_destroyed :: proc(obj: ^wl.Object) {
@@ -111,6 +158,8 @@ surface_destroyed :: proc(obj: ^wl.Object) {
 	}
 	delete(s.p_frames)
 	delete(s.frames)
+	delete(s.p_input)
+	delete(s.input)
 	render.image_destroy(&s.texture)
 	for x, i in srv.surfaces {
 		if x == s {
@@ -138,7 +187,16 @@ surface_requests := wl.Wl_Surface_Requests {
 		append(&s.p_frames, callback)
 	},
 	set_opaque_region = proc(obj: ^wl.Object, region: ^wl.Object) {},
-	set_input_region = proc(obj: ^wl.Object, region: ^wl.Object) {},
+	set_input_region = proc(obj: ^wl.Object, region: ^wl.Object) {
+		// The region is copied now; nil means the whole surface (the default).
+		s := surface_from(obj)
+		clear(&s.p_input)
+		s.p_input_set = region != nil
+		if region != nil {
+			append(&s.p_input, ..(^Region)(region.data).ops[:])
+		}
+		s.p_input_new = true
+	},
 	set_buffer_transform = proc(obj: ^wl.Object, transform: i32) {},
 	set_buffer_scale = proc(obj: ^wl.Object, scale: i32) {
 		if scale <= 0 {
@@ -192,6 +250,12 @@ surface_commit :: proc(s: ^Surface) {
 		s.vp_dst_h = s.p_vp_dst_h
 		s.p_vp_changed = false
 		note_activity(s)
+	}
+	if s.p_input_new {
+		clear(&s.input)
+		append(&s.input, ..s.p_input[:])
+		s.input_set = s.p_input_set
+		s.p_input_new = false
 	}
 	subsurfaces_parent_committed(s)
 	append(&s.frames, ..s.p_frames[:])

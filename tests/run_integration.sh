@@ -193,14 +193,24 @@ for t in Blink Anim; do
 done
 ctl wait_for_idle quiet_ms=300 timeout_ms=3000 >/dev/null || fail "idle after closing"
 
-echo "test: subsurfaces, viewporter, single-pixel buffers"
-ctl launch "{\"command\":[\"$CLIENT\",\"--subsurface\",\"--title\",\"Subsurfaces\",\"--size\",\"200x150\"]}" >/dev/null
+echo "test: subsurfaces, viewporter, single-pixel buffers, input regions"
+SPID=$(ctl launch "{\"command\":[\"$CLIENT\",\"--subsurface\",\"--title\",\"Subsurfaces\",\"--size\",\"200x150\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
 ctl wait_for_window title=Subsurfaces >/dev/null || fail "subsurface window"
 ctl wait_for_idle quiet_ms=200 >/dev/null
 SWIN=$(ctl get_state | python3 -I -c "import json,sys; print([w['id'] for w in json.load(sys.stdin)['windows'] if w['title']=='Subsurfaces'][0])")
 ctl --out "$WORK/sub.png" screenshot window_id=$SWIN >/dev/null
 if [[ ${UPDATE_GOLDEN:-} == 1 || ! -f $GOLDEN/subsurfaces.png ]]; then cp "$WORK/sub.png" "$GOLDEN/subsurfaces.png"; echo "  updated golden subsurfaces.png"
 else cmp -s "$WORK/sub.png" "$GOLDEN/subsurfaces.png" || { cp "$WORK/sub.png" /tmp/autode-subsurfaces.actual.png; fail "subsurfaces differ from golden"; }; fi
+# Subsurface 1 (20,20 60x40) has an empty input region, subsurface 2 (60,40 40x40) takes
+# input on its right half only: the pointer goes to the surface below where they refuse it.
+read -r SX SY < <(ctl get_state | python3 -I -c "import json,sys; c=[w for w in json.load(sys.stdin)['windows'] if w['title']=='Subsurfaces'][0]['content']; print(c['x'], c['y'])")
+ctl mouse_move x=$((SX - 2)) y=$((SY + 30)) >/dev/null   # the frame: no client surface
+ctl mouse_move x=$((SX + 30)) y=$((SY + 30)) >/dev/null
+wait_output "$SPID" 'pointer_enter 30 30\\n' || fail "input region: empty region must pass the pointer to the parent"
+ctl mouse_move x=$((SX + 90)) y=$((SY + 70)) >/dev/null
+wait_output "$SPID" 'pointer_enter 30 30 sub2' || fail "input region: subsurface 2 right half"
+ctl mouse_move x=$((SX + 65)) y=$((SY + 70)) >/dev/null
+wait_output "$SPID" 'pointer_enter 65 70\\n' || fail "input region: subsurface 2 left half must go to the parent"
 ctl close window_id=$SWIN >/dev/null
 
 echo "test: recording (y4m, and mp4 when ffmpeg is installed)"
