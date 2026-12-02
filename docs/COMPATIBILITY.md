@@ -62,7 +62,10 @@ Xwayland runs with `-shm`, so X apps render in software and their buffers arrive
 - **Text input**: `type_text` covers ASCII with a US layout. Non-ASCII text can be pasted with
   `clipboard_set` + `ctrl+v`.
 - **No drag-and-drop** between apps (`start_drag` is cancelled), no touch, no tablets.
-- **Single output.** Integer output scales 1 to 4 (`--scale`); fractional scales are not
-  offered yet. At scale > 1, apps that ignore the scale and all X11 apps are magnified
-  (pixel-doubled), like the desktop itself. X apps see a logical X screen (root and RandR),
-  so their coordinates are the logical ones. See [USAGE.md](USAGE.md#hidpi-output-scale).
+- **Single output.** Output scales 1 to 4 (`--scale`), integer or fractional
+  (`wp_fractional_scale_v1`). At scale > 1, apps that ignore the scale and all X11 apps are
+  magnified (pixel-doubled at 2), like the desktop itself. X apps see a logical X screen (root
+  and RandR), so their coordinates are the logical ones. At a fractional scale, apps without
+  fractional-scale support render at `ceil(scale)` and are reduced (area average, a little
+  soft), and the desktop's glyph strokes have uneven widths. See
+  [USAGE.md](USAGE.md#hidpi-output-scale).

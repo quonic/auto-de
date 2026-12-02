@@ -416,6 +416,7 @@ register_globals :: proc() {
 	add_global(&wl.wl_data_device_manager_interface, 3, bind_data_device_manager)
 	add_global(&wl.wl_subcompositor_interface, 1, bind_subcompositor)
 	add_global(&wl.wp_viewporter_interface, 1, bind_viewporter)
+	add_global(&wl.wp_fractional_scale_manager_v1_interface, 1, bind_fractional_scale_manager)
 	add_global(&wl.wp_single_pixel_buffer_manager_v1_interface, 1, bind_single_pixel)
 	add_global(&wl.wp_cursor_shape_manager_v1_interface, 1, bind_cursor_shape)
 	add_global(&wl.zxdg_output_manager_v1_interface, 3, bind_xdg_output_manager)

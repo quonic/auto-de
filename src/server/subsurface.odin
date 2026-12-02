@@ -179,7 +179,8 @@ surface_size :: proc(s: ^Surface) -> (int, int) {
 
 // Draw a surface with its top-left at logical (x, y). It is placed at phys(x), and
 // its destination size is phys_size of its logical size: a buffer of exactly that
-// size is copied 1:1, any other buffer is scaled.
+// size is copied 1:1. A larger buffer (reduced on both axes, for example a scale-2
+// buffer on a 1.5 output) is area-averaged; any other is scaled nearest-neighbour.
 draw_surface :: proc(cv: render.Canvas, s: ^Surface, x, y: int) {
 	if !s.has_content {
 		return
@@ -197,7 +198,18 @@ draw_surface :: proc(cv: render.Canvas, s: ^Surface, x, y: int) {
 	if s.vp_src.w > 0 {
 		sx, sy, sw, sh = s.vp_src.x * scale, s.vp_src.y * scale, s.vp_src.w * scale, s.vp_src.h * scale
 	}
+	if sw >= f64(dw) && sh >= f64(dh) && is_whole(sx) && is_whole(sy) && is_whole(sw) && is_whole(sh) &&
+	   sx + sw <= f64(s.texture.width) && sy + sh <= f64(s.texture.height) {
+		render.blit_scaled_area(cv.img, &s.texture, int(sx), int(sy), int(sw), int(sh), dx, dy, dw, dh, clip)
+		return
+	}
 	render.blit_scaled(cv.img, &s.texture, sx, sy, sw, sh, dx, dy, dw, dh, clip)
+}
+
+// A non-negative whole number of pixels (an area average needs whole source pixels).
+@(private = "file")
+is_whole :: proc(v: f64) -> bool {
+	return v >= 0 && v == f64(int(v))
 }
 
 // Draw a surface and its subsurfaces in stacking order (x, y logical).

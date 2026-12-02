@@ -696,24 +696,56 @@ Notes on what was built:
 
 #### 10.4 Fractional scale
 
-- [ ] Vendor `fractional-scale-v1.xml` (staging), add it to `PROTOCOLS`, `./build.sh gen`.
-- [ ] `wp_fractional_scale_manager_v1` v1: `get_fractional_scale` → `preferred_scale(scale120)`,
+- [x] Vendor `fractional-scale-v1.xml` (staging), add it to `PROTOCOLS`, `./build.sh gen`.
+- [x] `wp_fractional_scale_manager_v1` v1: `get_fractional_scale` → `preferred_scale(scale120)`,
       sent at once and again when the scale changes. `fractional_scale_exists` error.
-- [ ] `--scale` accepts fractional values. The value is rounded to the nearest 1/120; the
+- [x] `--scale` accepts fractional values. The value is rounded to the nearest 1/120; the
       effective value is in `get_state.output.scale`. `wl_output.scale` and
       `preferred_buffer_scale` are `ceil(scale)`.
-- [ ] `render.blit_scaled_area`: area average in integer fixed-point, used when a buffer is
+- [x] `render.blit_scaled_area`: area average in integer fixed-point, used when a buffer is
       reduced. Unit test: the same input gives the same bytes; a 2:1 reduction of a pattern
       gives exact averages.
-- [ ] The shell at fractional scales through the canvas (uneven strokes, see above).
-- [ ] Nested at a fractional scale: the host surface gets a `wp_viewport` with the logical
+- [x] The shell at fractional scales through the canvas (uneven strokes, see above).
+- [x] Nested at a fractional scale: the host surface gets a `wp_viewport` with the logical
       size as its destination. If the host has no `wp_viewporter`: error
       `nested fractional scale needs wp_viewporter on the host`.
-- [ ] `tests/test_client --fractional`: binds wp_fractional_scale_v1 and wp_viewporter,
+- [x] `tests/test_client --fractional`: binds wp_fractional_scale_v1 and wp_viewporter,
       renders at the preferred scale into a buffer of `phys_size`, sets the viewport
       destination to its logical size, and prints `fractional_scale 180`.
-- [ ] Integration tests at 1.5: golden with a fractional client (1:1, sharp), a scale-2 client
+- [x] Integration tests at 1.5: golden with a fractional client (1:1, sharp), a scale-2 client
       (reduced) and a scale-1 client (magnified); the same run twice gives byte-identical PNGs.
+
+Notes on what was built:
+
+- The protocol is in `src/server/fractional.odin`. `Surface.fractional` holds the
+  `wp_fractional_scale_v1`, so the list of objects is `srv.surfaces`.
+  `fractional_scale_send_all()` resends `preferred_scale` to every surface that has one (for
+  10.5 `set_scale`); `client_scale120(client)` is the value: `srv.scale120`, and 120 for
+  Xwayland (X apps are magnified, like `client_buffer_scale`).
+- `draw_surface` chooses: 1:1 when the buffer is `phys_size` (no viewport source); the area
+  average (`render.blit_scaled_area`) when the source is at least the destination size on both
+  axes and is whole pixels inside the buffer; else nearest-neighbour. A buffer reduced on one
+  axis and magnified on the other, or a fractional viewport source, stays nearest-neighbour.
+  At scale 1 the only change is that a buffer or viewport source larger than its destination
+  (buffer scale 2 on a scale-1 output, a viewport that reduces) is now area-averaged instead of
+  nearest; no golden had such a surface, and all goldens are unchanged.
+- `blit_scaled_area` and `scale_area` share one row helper (`area_row`); `scale_area` gives
+  the same bytes as before (the scale-2 golden and the MCP smoke test are unchanged).
+- `parse_scale` accepts any value from 1 to 4 and rounds it to 1/120 (`1.5004` is 1.5).
+  `[session] scale` too.
+- Nested at a fractional scale: no `set_buffer_scale`; the host surface gets a `wp_viewport`
+  with the logical size as destination (the `wl_compositor` v3 check is for integer scales
+  only). Checked by hand inside an autode host at 1.5: a host screenshot of the nested window
+  equals the nested session's own screenshot except for the nested cursor (1:1). The error
+  without `wp_viewporter` on the host is not tested (autode always has it).
+- `test_client --fractional` maps buffer pixel `b` to logical pixel `(b * 120 + 59) / s120`
+  (the exact inverse of `phys`), so its pattern edges are the shell's edges. It redraws when
+  `preferred_scale` changes after the first frame (10.5 can test this).
+- Golden `scale15_desktop.png`: checked pixel by pixel with an independent decoder: the
+  fractional client is an exact 1:1 copy (1 px checkerboard), the scale-2 client is the exact
+  4:3 integer area average of its buffer, the scale-1 client is the nearest-neighbour
+  magnification. The integration test runs the session twice (`--scale 1.5` and `1.5004`) and
+  compares the two screenshots byte for byte.
 
 #### 10.5 `set_scale`
 

@@ -10,8 +10,9 @@ import "autode:server"
 USAGE :: `usage:
   autode run [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--debug] [--quiet] [-- command args...]
       Start a session (headless by default). Prints "AUTODE_READY display=... control=..." when ready.
-      --scale N       output scale 1 to 4 (integer): apps render N times larger in physical
-                      pixels; --size, the window manager and the control API stay logical
+      --scale N       output scale 1 to 4, also fractional (1.25, 1.5; rounded to 1/120): apps
+                      render N times larger in physical pixels; --size, the window manager
+                      and the control API stay logical
       --nested        also show the session in a window on your desktop (view only)
       --interactive   like --nested, and forward your mouse/keyboard into the session
       --config FILE   INI file with [session] clock=/xwayland=/scale= and [app.*] name=/exec= start menu entries

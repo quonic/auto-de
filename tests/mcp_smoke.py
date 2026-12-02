@@ -92,6 +92,21 @@ print("ok: scale 2 screenshots (default logical 640x480, scale=1 physical 1280x9
 proc.stdin.close()
 proc.wait(timeout=5)
 
+# Fractional output scale 1.5: the same rules, with a physical image of 960x720.
+proc = subprocess.Popen(["./build/autode", "mcp", "--size", "640x480", "--scale", "1.5", "--clock", "12:00"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
+rpc("notifications/initialized", notify=True)
+out = text(tool("get_state"))["output"]
+assert (out["width"], out["height"], out["scale"], out["physical_width"]) == (640, 480, 1.5, 960), out
+m = shot_meta()
+assert (m["width"], m["height"], m["scale"]) == (640, 480, 1), m
+m = shot_meta(scale=1)
+assert (m["width"], m["height"], m["scale"]) == (960, 720, 1.5), m
+print("ok: scale 1.5 screenshots (default logical 640x480, scale=1 physical 960x720)")
+proc.stdin.close()
+proc.wait(timeout=5)
+
 # The ready line gains xdisplay= with --xwayland; the control path must still parse.
 import shutil
 if shutil.which("Xwayland"):

@@ -26,6 +26,7 @@ Nested :: struct {
 	wm_base:       ^wl.Object,
 	seat:          ^wl.Object,
 	deco_mgr:      ^wl.Object,
+	viewporter:    ^wl.Object,
 	surface:       ^wl.Object,
 	xdg:           ^wl.Object,
 	toplevel:      ^wl.Object,
@@ -70,7 +71,12 @@ nested_init :: proc(interactive: bool) -> bool {
 		return false
 	}
 
-	if srv.scale120 != render.SCALE_1 && nested.compositor.version < 3 {
+	fractional := srv.scale120 % render.SCALE_1 != 0
+	if fractional && nested.viewporter == nil {
+		log("nested fractional scale needs wp_viewporter on the host")
+		return false
+	}
+	if srv.scale120 != render.SCALE_1 && !fractional && nested.compositor.version < 3 {
 		log("--nested: a scale needs wl_compositor v3 on the host (set_buffer_scale)")
 		return false
 	}
@@ -88,8 +94,12 @@ nested_init :: proc(interactive: bool) -> bool {
 		deco := wl.zxdg_decoration_manager_v1_get_toplevel_decoration(nested.deco_mgr, nested.toplevel)
 		wl.zxdg_toplevel_decoration_v1_set_mode(deco, u32(wl.Zxdg_Toplevel_Decoration_V1_Mode.server_side))
 	}
-	// The buffers are physical: buffer scale N keeps the host window at the logical size.
-	if srv.scale120 != render.SCALE_1 {
+	// The buffers are physical: buffer scale N, or at a fractional scale a viewport
+	// destination, keeps the host window at the logical size.
+	if fractional {
+		vp := wl.wp_viewporter_get_viewport(nested.viewporter, nested.surface)
+		wl.wp_viewport_set_destination(vp, i32(srv.width), i32(srv.height))
+	} else if srv.scale120 != render.SCALE_1 {
 		wl.wl_surface_set_buffer_scale(nested.surface, i32(srv.scale120 / render.SCALE_1))
 	}
 	wl.wl_surface_commit(nested.surface)
@@ -110,7 +120,7 @@ nested_init :: proc(interactive: bool) -> bool {
 }
 
 nested_create_buffers :: proc() -> bool {
-	// The host buffers are physical; with the buffer scale (nested_init) the host
+	// The host buffers are physical; with the buffer scale or viewport (nested_init) the host
 	// window keeps the logical size.
 	stride := srv.phys_w * 4
 	one := stride * srv.phys_h
@@ -204,6 +214,8 @@ nested_registry_events := wl.Wl_Registry_Events {
 			nested.wm_base.handlers = &nested_wm_base_events
 		case "zxdg_decoration_manager_v1":
 			nested.deco_mgr = wl.wl_registry_bind(obj, name, &wl.zxdg_decoration_manager_v1_interface, 1)
+		case "wp_viewporter":
+			nested.viewporter = wl.wl_registry_bind(obj, name, &wl.wp_viewporter_interface, 1)
 		case "wl_seat":
 			if nested.interactive && nested.seat == nil {
 				nested.seat = wl.wl_registry_bind(obj, name, &wl.wl_seat_interface, min(version, 5))
