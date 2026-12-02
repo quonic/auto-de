@@ -64,4 +64,5 @@ Xwayland runs with `-shm`, so X apps render in software and their buffers arrive
 - **No drag-and-drop** between apps (`start_drag` is cancelled), no touch, no tablets.
 - **Single output.** Integer output scales 1 to 4 (`--scale`); fractional scales are not
   offered yet. At scale > 1, apps that ignore the scale and all X11 apps are magnified
-  (pixel-doubled), like the desktop itself. See [USAGE.md](USAGE.md#hidpi-output-scale).
+  (pixel-doubled), like the desktop itself. X apps see a logical X screen (root and RandR),
+  so their coordinates are the logical ones. See [USAGE.md](USAGE.md#hidpi-output-scale).

@@ -58,7 +58,8 @@ One binary, `autode`, with subcommands:
 build.sh                     # odin build wrappers: scanner → generate → autode; tests
 protocols/                   # vendored XMLs (no runtime dependency on wayland-protocols)
   wayland.xml xdg-shell.xml xdg-decoration-unstable-v1.xml linux-dmabuf-v1.xml
-  viewporter.xml cursor-shape-v1.xml single-pixel-buffer-v1.xml
+  viewporter.xml cursor-shape-v1.xml single-pixel-buffer-v1.xml xwayland-shell-v1.xml
+  xdg-output-unstable-v1.xml
 tools/scanner/               # Odin program: protocol XML → Odin (core:encoding/xml)
 assets/
   font/                      # public-domain bitmap font (X11 misc-fixed 6x13 + bold), BDF → .odin via tools/fontgen
@@ -655,15 +656,43 @@ Notes on what was built:
 
 #### 10.3 xdg_output and Xwayland at scale > 1
 
-- [ ] Vendor `xdg-output-unstable-v1.xml`, add it to `PROTOCOLS`, `./build.sh gen`.
-- [ ] `zxdg_output_manager_v1` v3: logical position (0, 0), logical size, name and
+- [x] Vendor `xdg-output-unstable-v1.xml`, add it to `PROTOCOLS`, `./build.sh gen`.
+- [x] `zxdg_output_manager_v1` v3: logical position (0, 0), logical size, name and
       description, `done` through `wl_output.done` (v3 rule).
-- [ ] Verify with Xwayland 24.1 that a rootless X root is the logical size at scale 2 (with
+- [x] Verify with Xwayland 24.1 that a rootless X root is the logical size at scale 2 (with
       the scale-1 per-client output from 10.2), and that RandR reports the logical size. X
       windows, override-redirect windows and `_NET_WM_MOVERESIZE` land on the correct logical
       positions.
-- [ ] Integration test (skipped without Xwayland): `x11_client` at scale 2, golden (magnified),
+- [x] Integration test (skipped without Xwayland): `x11_client` at scale 2, golden (magnified),
       click and key events arrive at the correct X coordinates.
+
+Notes on what was built:
+
+- `src/server/xdg_output.odin`. Every client, Xwayland included, gets the logical position
+  (0, 0) and the logical size (`xdg_output_logical_size(client)`, the hook for 10.6), and the
+  name and description of `wl_output`. The events end with `xdg_output.done` for v1/v2 and
+  with `wl_output.done` for v3 (none when the `wl_output` is v1, which has no `done`).
+  The xdg_outputs are kept in `xdg_outputs` (with their `wl_output` in `data`), so 10.5 can
+  send them again with `xdg_output_send`.
+- Xwayland 24.1.15 binds `zxdg_output_manager_v1` and sizes its X screen from
+  `logical_size`, not from the `wl_output` mode: with a test value of 600x400 for Xwayland
+  only, `xdpyinfo` showed `dimensions: 600x400` and `xrandr` `current 600 x 400`. With the
+  real value at `--size 640x480 --scale 2`: `xdpyinfo` `dimensions: 640x480 pixels
+  (169x127 millimeters)`, `resolution: 96x96 dots per inch`; `xrandr` `current 640 x 480`,
+  `AUTODE-1 connected 640x480+0+0 ... 169mm x 127mm`, mode `640x480` current and preferred.
+  `wayland-info` (a Wayland client) shows mode 1280x960, scale 2 and xdg_output
+  `logical_width: 640, logical_height: 480`.
+- No XWM change was needed: X coordinates are logical at scale 2, so managed windows,
+  override-redirect windows and `_NET_WM_MOVERESIZE` work as at scale 1.
+- `x11_client` prints `screen W H` (the root size) as its first line.
+- Integration test "X windows at output scale 2": root 640x480; RandR (when `xrandr` is
+  installed); the window at the cascade position (`configure 320 240 20 39 synthetic`, logical
+  `get_state`); a click at logical (100, 100) arrives at X (80, 61); `type_text`; `move`;
+  `_NET_WM_MOVERESIZE` sent at the logical root position and moving the window by the
+  logical drag distance; an override-redirect popup at X (300, 400) drawn at physical
+  (600, 800) and hit by a click at logical (320, 420). Goldens `scale2_x11_window` (exactly
+  `x11_client_window` pixel-doubled, checked pixel by pixel) and
+  `scale2_x11_override_redirect`.
 
 #### 10.4 Fractional scale
 

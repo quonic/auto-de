@@ -17,6 +17,7 @@ PROTOCOLS=(
 	protocols/cursor-shape-v1.xml
 	protocols/single-pixel-buffer-v1.xml
 	protocols/xwayland-shell-v1.xml
+	protocols/xdg-output-unstable-v1.xml
 )
 
 gen() {
