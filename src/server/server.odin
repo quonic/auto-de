@@ -482,16 +482,7 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 	// screen has the same size, with more pixels. The mode is physical.
 	wl.wl_output_send_geometry(obj, 0, 0, i32(srv.width * 254 / 960), i32(srv.height * 254 / 960),
 		i32(wl.Wl_Output_Subpixel.unknown), "AutoDE", "Virtual Display", i32(wl.Wl_Output_Transform.normal))
-	// Xwayland sees a scale-1 output of the logical size (X apps are magnified).
-	mode_w, mode_h := srv.phys_w, srv.phys_h
-	if client.is_xwayland {
-		mode_w, mode_h = srv.width, srv.height
-	}
-	wl.wl_output_send_mode(obj, u32(wl.Wl_Output_Mode.current) | u32(wl.Wl_Output_Mode.preferred),
-		i32(mode_w), i32(mode_h), 60000)
-	if obj.version >= 2 {
-		wl.wl_output_send_scale(obj, i32(client_buffer_scale(client)))
-	}
+	output_send_mode(obj, client)
 	if obj.version >= 4 {
 		wl.wl_output_send_name(obj, "AUTODE-1")
 		wl.wl_output_send_description(obj, "Auto DE virtual output")
@@ -504,6 +495,21 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 		if s.client == client && s.entered {
 			wl.wl_surface_send_enter(s.obj, obj)
 		}
+	}
+}
+
+// The wl_output events that depend on the scale: mode and (v2+) scale. Sent when the
+// output is bound and again by set_scale; the caller sends done.
+output_send_mode :: proc(obj: ^wl.Object, client: ^Client) {
+	// Xwayland sees a scale-1 output of the logical size (X apps are magnified).
+	mode_w, mode_h := srv.phys_w, srv.phys_h
+	if client.is_xwayland {
+		mode_w, mode_h = srv.width, srv.height
+	}
+	wl.wl_output_send_mode(obj, u32(wl.Wl_Output_Mode.current) | u32(wl.Wl_Output_Mode.preferred),
+		i32(mode_w), i32(mode_h), 60000)
+	if obj.version >= 2 {
+		wl.wl_output_send_scale(obj, i32(client_buffer_scale(client)))
 	}
 }
 

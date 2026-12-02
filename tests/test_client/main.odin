@@ -4,13 +4,16 @@
 //
 //   test_client [--size WxH] [--title TEXT] [--blink MS] [--animate] [--subsurface] [--csd]
 //               [--paste read|print|stall] [--copy TEXT] [--scale N] [--fractional]
+//               [--auto-scale]
 //   --scale N:     buffer scale N: the buffer is N times the window size, the pattern is
 //                  the same in logical pixels plus a 1-physical-pixel checkerboard in the
 //                  red quadrant (sharp only when the buffer is copied 1:1)
 //   --fractional:  wp_fractional_scale_v1 + wp_viewport: prints "fractional_scale N"
 //                  (120ths), renders into a buffer of size * N / 120 (rounded half up) with the
 //                  same pattern and checkerboard, and sets the viewport destination to
-//                  the logical size
+//                  the logical size; draws again when the preferred scale changes
+//   --auto-scale:  like --scale, with N taken from each preferred_buffer_scale: draws
+//                  again at the new buffer scale when it changes (set_scale)
 //   Always prints "output_mode W H", "output_scale N", "surface_enter" and
 //   "preferred_buffer_scale N" as they arrive.
 //   --paste read:  receive each text selection, read it to EOF, print "paste N" (bytes)
@@ -68,6 +71,7 @@ App :: struct {
 	frac_mgr:   ^wl.Object,
 	viewport:   ^wl.Object,
 	scale120:   int, // preferred scale from wp_fractional_scale_v1 (0 = none yet)
+	auto_scale: bool, // --auto-scale: app.scale follows preferred_buffer_scale
 }
 
 app: App
@@ -124,6 +128,12 @@ surface_events := wl.Wl_Surface_Events {
 	},
 	preferred_buffer_scale = proc(obj: ^wl.Object, factor: i32) {
 		emit("preferred_buffer_scale %d", factor)
+		if app.auto_scale && int(factor) != app.scale {
+			app.scale = max(int(factor), 1)
+			if app.drawn_w > 0 {
+				draw(app.drawn_w, app.drawn_h)
+			}
+		}
 	},
 }
 
@@ -278,7 +288,7 @@ draw :: proc(w, h: int) {
 	buffer.handlers = &buffer_events
 	if app.viewport != nil {
 		wl.wp_viewport_set_destination(app.viewport, i32(w), i32(h))
-	} else if n > 1 {
+	} else if n > 1 || app.auto_scale {
 		wl.wl_surface_set_buffer_scale(app.surface, i32(n))
 	}
 	wl.wl_surface_attach(app.surface, buffer, 0, 0)
@@ -484,6 +494,8 @@ main :: proc() {
 			app.scale = max(app.scale, 1)
 		case args[i] == "--fractional":
 			app.fractional = true
+		case args[i] == "--auto-scale":
+			app.auto_scale = true
 		case args[i] == "--title" && i + 1 < len(args):
 			i += 1
 			app.title = args[i]

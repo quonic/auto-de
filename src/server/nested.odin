@@ -27,11 +27,14 @@ Nested :: struct {
 	seat:          ^wl.Object,
 	deco_mgr:      ^wl.Object,
 	viewporter:    ^wl.Object,
+	viewport:      ^wl.Object, // on the surface at a fractional scale, else nil
 	surface:       ^wl.Object,
 	xdg:           ^wl.Object,
 	toplevel:      ^wl.Object,
 	configured:    bool,
 	buffers:       [2]Nested_Buffer,
+	pool_mem:      rawptr, // the mapping of both buffers
+	pool_size:     uint,
 	frame_pending: bool,
 	last_frame:    u64,
 	last_px:       f64,
@@ -71,13 +74,8 @@ nested_init :: proc(interactive: bool) -> bool {
 		return false
 	}
 
-	fractional := srv.scale120 % render.SCALE_1 != 0
-	if fractional && nested.viewporter == nil {
-		log("nested fractional scale needs wp_viewporter on the host")
-		return false
-	}
-	if srv.scale120 != render.SCALE_1 && !fractional && nested.compositor.version < 3 {
-		log("--nested: a scale needs wl_compositor v3 on the host (set_buffer_scale)")
+	if err := nested_check_scale(srv.scale120); err != "" {
+		log("%s", err)
 		return false
 	}
 	nested.surface = wl.wl_compositor_create_surface(nested.compositor)
@@ -94,14 +92,7 @@ nested_init :: proc(interactive: bool) -> bool {
 		deco := wl.zxdg_decoration_manager_v1_get_toplevel_decoration(nested.deco_mgr, nested.toplevel)
 		wl.zxdg_toplevel_decoration_v1_set_mode(deco, u32(wl.Zxdg_Toplevel_Decoration_V1_Mode.server_side))
 	}
-	// The buffers are physical: buffer scale N, or at a fractional scale a viewport
-	// destination, keeps the host window at the logical size.
-	if fractional {
-		vp := wl.wp_viewporter_get_viewport(nested.viewporter, nested.surface)
-		wl.wp_viewport_set_destination(vp, i32(srv.width), i32(srv.height))
-	} else if srv.scale120 != render.SCALE_1 {
-		wl.wl_surface_set_buffer_scale(nested.surface, i32(srv.scale120 / render.SCALE_1))
-	}
+	nested_set_surface_scale()
 	wl.wl_surface_commit(nested.surface)
 	if !nested_create_buffers() {
 		return false
@@ -119,6 +110,65 @@ nested_init :: proc(interactive: bool) -> bool {
 	return true
 }
 
+// Whether the host can show the session at a scale: a fractional scale needs a
+// wp_viewport, an integer scale above 1 needs wl_surface.set_buffer_scale (v3).
+nested_check_scale :: proc(scale120: int) -> string {
+	if scale120 % render.SCALE_1 != 0 {
+		if nested.viewporter == nil {
+			return "nested fractional scale needs wp_viewporter on the host"
+		}
+	} else if scale120 != render.SCALE_1 && nested.compositor.version < 3 {
+		return "nested scale needs wl_compositor v3 on the host"
+	}
+	return ""
+}
+
+// The buffers are physical: buffer scale N, or at a fractional scale a viewport
+// destination, keeps the host window at the logical size. Pending surface state:
+// applies with the next commit, together with a buffer of the new size.
+nested_set_surface_scale :: proc() {
+	if srv.scale120 % render.SCALE_1 != 0 {
+		if nested.compositor.version >= 3 {
+			wl.wl_surface_set_buffer_scale(nested.surface, 1)
+		}
+		if nested.viewport == nil {
+			nested.viewport = wl.wp_viewporter_get_viewport(nested.viewporter, nested.surface)
+		}
+		wl.wp_viewport_set_destination(nested.viewport, i32(srv.width), i32(srv.height))
+		return
+	}
+	if nested.viewport != nil {
+		wl.wp_viewport_destroy(nested.viewport)
+		nested.viewport = nil
+	}
+	if nested.compositor.version >= 3 {
+		wl.wl_surface_set_buffer_scale(nested.surface, i32(srv.scale120 / render.SCALE_1))
+	}
+}
+
+// The scale changed (set_scale): new host buffers of the new physical size, the new
+// buffer scale or viewport, and a new frame. The host window keeps its logical size.
+nested_rebuild :: proc() {
+	for &b in nested.buffers {
+		if b.obj != nil {
+			b.obj.data = nil // a release that is under way must not mark the new buffer
+			wl.wl_buffer_destroy(b.obj)
+		}
+		b = {}
+	}
+	if nested.pool_mem != nil {
+		linux.munmap(nested.pool_mem, nested.pool_size)
+		nested.pool_mem = nil
+	}
+	nested_set_surface_scale()
+	if !nested_create_buffers() {
+		log("nested: cannot make host buffers")
+		srv.quit = true
+		return
+	}
+	nested.last_frame = max(u64) // force a present
+}
+
 nested_create_buffers :: proc() -> bool {
 	// The host buffers are physical; with the buffer scale or viewport (nested_init) the host
 	// window keeps the logical size.
@@ -134,6 +184,8 @@ nested_create_buffers :: proc() -> bool {
 	if merr != .NONE {
 		return false
 	}
+	nested.pool_mem = ptr
+	nested.pool_size = uint(one * 2)
 	pool := wl.wl_shm_create_pool(nested.shm, fd, i32(one * 2))
 	for i in 0 ..< 2 {
 		b := &nested.buffers[i]
@@ -247,7 +299,11 @@ nested_toplevel_events := wl.Xdg_Toplevel_Events {
 }
 
 nested_buffer_events := wl.Wl_Buffer_Events {
-	release = proc(obj: ^wl.Object) { (^Nested_Buffer)(obj.data).busy = false },
+	release = proc(obj: ^wl.Object) {
+		if b := (^Nested_Buffer)(obj.data); b != nil {
+			b.busy = false
+		}
+	},
 }
 
 nested_frame_events := wl.Wl_Callback_Events {

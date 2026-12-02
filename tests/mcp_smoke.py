@@ -104,6 +104,17 @@ assert (m["width"], m["height"], m["scale"]) == (640, 480, 1), m
 m = shot_meta(scale=1)
 assert (m["width"], m["height"], m["scale"]) == (960, 720, 1.5), m
 print("ok: scale 1.5 screenshots (default logical 640x480, scale=1 physical 960x720)")
+r = text(tool("set_scale", scale=2))
+assert (r["scale"], r["physical_width"], r["physical_height"]) == (2, 1280, 960), r
+out = text(tool("get_state"))["output"]
+assert (out["width"], out["height"], out["scale"], out["physical_width"]) == (640, 480, 2, 1280), out
+m = shot_meta()
+assert (m["width"], m["height"], m["scale"]) == (640, 480, 1), m
+m = shot_meta(scale=1)
+assert (m["width"], m["height"], m["scale"]) == (1280, 960, 2), m
+err = rpc("tools/call", {"name": "set_scale", "arguments": {"scale": 5}})
+assert err["isError"] and "scale must be from 1 to 4" in err["content"][0]["text"], err
+print("ok: set_scale 1.5 -> 2 (screenshots follow, out of range refused)")
 proc.stdin.close()
 proc.wait(timeout=5)
 

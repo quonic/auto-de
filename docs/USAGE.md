@@ -237,6 +237,23 @@ An app that ignores the scale is magnified (pixel-doubled), and so is the deskto
   a viewport); without it the session fails with
   `nested fractional scale needs wp_viewporter on the host`.
 
+**Changing the scale while apps run.** `set_scale` changes the output scale of a running
+session, so a test can check how an app handles a scale change (for example a window moved to
+a screen with another scale):
+
+```sh
+autode ctl set_scale scale=1.5
+# {"scale":1.5,"physical_width":960,"physical_height":720}
+autode ctl wait_for_idle
+```
+
+Apps get the new `wl_output` mode and scale, `xdg_output`, `preferred_buffer_scale` (when
+`ceil(scale)` changes) and `wp_fractional_scale_v1.preferred_scale`, and should redraw at the
+new scale. Windows keep their logical positions and sizes, so element ids and coordinates do
+not change; screenshots get the new physical size. A `wait_for_change` that is running fires,
+because every pixel changes. A `--nested` window keeps its logical size. `set_scale` is refused
+while a recording runs (`cannot change scale while recording`).
+
 ## X11 apps (Xwayland)
 
 ```sh
