@@ -55,7 +55,7 @@ instead of coordinates:
 
 ## Quick start
 
-You need Linux and the [Odin compiler](https://odin-lang.org/docs/install/) (`dev-2026-11` or
+You need Linux and the [Odin compiler](https://odin-lang.org/docs/install/) (`dev-2026-12` or
 later) as `odin` in your `PATH`.
 
 ```sh
