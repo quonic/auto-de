@@ -30,7 +30,7 @@ blit_clips_and_scales :: proc(t: ^testing.T) {
 	defer render.image_destroy(&dst)
 	src := render.image_make(2, 2)
 	defer render.image_destroy(&src)
-	src.pixels = {0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff}
+	copy(src.pixels, []u32{0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff})
 	render.blit(&dst, &src, 7, 7, render.image_rect(&dst)) // only the top-left pixel fits
 	testing.expect_value(t, dst.pixels[7 * 8 + 7], 0xffff0000)
 
