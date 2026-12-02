@@ -70,6 +70,10 @@ nested_init :: proc(interactive: bool) -> bool {
 		return false
 	}
 
+	if srv.scale120 != render.SCALE_1 && nested.compositor.version < 3 {
+		log("--nested: a scale needs wl_compositor v3 on the host (set_buffer_scale)")
+		return false
+	}
 	nested.surface = wl.wl_compositor_create_surface(nested.compositor)
 	nested.xdg = wl.xdg_wm_base_get_xdg_surface(nested.wm_base, nested.surface)
 	nested.xdg.handlers = &nested_xdg_surface_events
@@ -83,6 +87,10 @@ nested_init :: proc(interactive: bool) -> bool {
 	if nested.deco_mgr != nil {
 		deco := wl.zxdg_decoration_manager_v1_get_toplevel_decoration(nested.deco_mgr, nested.toplevel)
 		wl.zxdg_toplevel_decoration_v1_set_mode(deco, u32(wl.Zxdg_Toplevel_Decoration_V1_Mode.server_side))
+	}
+	// The buffers are physical: buffer scale N keeps the host window at the logical size.
+	if srv.scale120 != render.SCALE_1 {
+		wl.wl_surface_set_buffer_scale(nested.surface, i32(srv.scale120 / render.SCALE_1))
 	}
 	wl.wl_surface_commit(nested.surface)
 	if !nested_create_buffers() {
@@ -102,7 +110,7 @@ nested_init :: proc(interactive: bool) -> bool {
 }
 
 nested_create_buffers :: proc() -> bool {
-	// The host buffers are physical (equal to the logical size at scale 1); the host
+	// The host buffers are physical; with the buffer scale (nested_init) the host
 	// window keeps the logical size.
 	stride := srv.phys_w * 4
 	one := stride * srv.phys_h

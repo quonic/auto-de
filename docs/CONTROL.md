@@ -12,6 +12,11 @@ Every control method, with its parameters and its reply. For how to send request
 Notation: `name?` is optional. `{x,y,width,height}` is a rectangle in screen pixels, with the
 origin at the top left of the screen. Replies of `{"ok": true}` are written as *ok*.
 
+All coordinates and sizes are **logical** pixels: `--size`, `get_state`, element bounds, `mouse_*`,
+`region`, `move` and `resize` have the same values at every output scale (`--scale`). Only the
+images are **physical**: at scale 2 a full screenshot of a 640x480 session is 1280x960, and
+recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
+
 - [Screen and state](#screen-and-state)
 - [Mouse](#mouse)
 - [Keyboard](#keyboard)
@@ -28,7 +33,7 @@ origin at the top left of the screen. Replies of `{"ok": true}` are written as *
 
 | Method | Parameters | Reply |
 |--------|------------|-------|
-| `screenshot` | `window_id?` (the window with its frame), `region?` `{x,y,width,height}`, `scale?` (0 to 1, default 1), `include_cursor?` (default false), `path?` (write the PNG on the server side) | `{width, height, x, y, scale, png_base64, path}`. With `ctl --out FILE`, the PNG goes to `FILE` |
+| `screenshot` | `window_id?` (the window with its frame), `region?` `{x,y,width,height}`, `scale?` (0 to 1, default 1: a downscale of the physical image), `logical?` (default false: downscale to the logical size, `scale` = 1 / output scale; ignored when `scale` is given), `include_cursor?` (default false), `path?` (write the PNG on the server side) | `{width, height, x, y, scale, png_base64, path}`. `x`, `y` are logical; `scale` is image pixels per logical pixel (output scale × downscale), so screen x = `x` + image x / `scale`. With `ctl --out FILE`, the PNG goes to `FILE` |
 | `get_state` | none | See below |
 
 `get_state` returns:
@@ -36,7 +41,8 @@ origin at the top left of the screen. Replies of `{"ok": true}` are written as *
 ```jsonc
 {
   "display": "autode-0",
-  "output": {"width": 1920, "height": 1080},
+  "output": {"width": 1920, "height": 1080,           // logical (--size)
+             "scale": 1, "physical_width": 1920, "physical_height": 1080},
   "frame": 34,                       // frames rendered so far
   "clock": "12:00",
   "start_menu_open": false,
@@ -58,6 +64,9 @@ origin at the top left of the screen. Replies of `{"ok": true}` are written as *
   "xwayland": {"display": ":2", "state": "ready"}   // display "" and state "off" without --xwayland
 }
 ```
+
+A downscaled screenshot is nearest-neighbour at output scale 1 and an area average (integer
+math, the same bytes every run) at a larger output scale.
 
 `xwayland.state` is `off`, `listening` (Xwayland starts on the first X client), `starting`,
 `ready`, or `failed`. See [USAGE.md](USAGE.md#x11-apps-xwayland).
@@ -146,7 +155,7 @@ On timeout the reply is an error with `"timeout": true`.
 
 | Method | Parameters | Reply |
 |--------|------------|-------|
-| `record_start` | `path` (`.mp4`, `.webm`, `.mkv`, `.mov` through ffmpeg, or `.y4m` without it), `fps?` (default 30), `window_id?` (follow one window) or `region?`, `include_cursor?` (default true) | `{path, fps, x, y, width, height}` |
+| `record_start` | `path` (`.mp4`, `.webm`, `.mkv`, `.mov` through ffmpeg, or `.y4m` without it), `fps?` (default 30), `window_id?` (follow one window) or `region?`, `include_cursor?` (default true) | `{path, fps, x, y, width, height, scale}`. `x`, `y`: logical position. `width`, `height`: the frame size of the video, in physical pixels (even). `scale`: video pixels per logical pixel (the output scale) |
 | `record_stop` | none | `{path, frames, dropped, duration_ms}`, once the file is complete |
 
 Only one recording runs at a time.
@@ -196,7 +205,7 @@ Key names are case-insensitive. A single character (`a`, `7`, `/`) is also a key
 
 | MCP tool | Control method | Notes |
 |----------|----------------|-------|
-| `screenshot` | `screenshot` | |
+| `screenshot` | `screenshot` | Without `scale`, sends `logical: true`: the image has the logical size (at output scale 1 nothing changes). `scale: 1` gives the full physical image |
 | `get_state` | `get_state` | |
 | `click` | `mouse_click` | |
 | `mouse_move` | `mouse_move` | |

@@ -3,7 +3,12 @@
 // receives to stdout, one per line, so tests can assert on them.
 //
 //   test_client [--size WxH] [--title TEXT] [--blink MS] [--animate] [--subsurface] [--csd]
-//               [--paste read|print|stall] [--copy TEXT]
+//               [--paste read|print|stall] [--copy TEXT] [--scale N]
+//   --scale N:     buffer scale N: the buffer is N times the window size, the pattern is
+//                  the same in logical pixels plus a 1-physical-pixel checkerboard in the
+//                  red quadrant (sharp only when the buffer is copied 1:1)
+//   Always prints "output_mode W H", "output_scale N", "surface_enter" and
+//   "preferred_buffer_scale N" as they arrive.
 //   --paste read:  receive each text selection, read it to EOF, print "paste N" (bytes)
 //   --paste print: the same, then "paste_text <text>" (newline as \n, backslash as \\)
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
@@ -54,6 +59,7 @@ App :: struct {
 	has_copy:   bool,
 	ddm:        ^wl.Object,
 	stalled:    [dynamic]linux.Fd, // read ends kept open and never read
+	scale:      int, // --scale: buffer scale (1 = none set)
 }
 
 app: App
@@ -67,7 +73,10 @@ registry_events := wl.Wl_Registry_Events {
 	global = proc(obj: ^wl.Object, name: u32, interface: string, version: u32) {
 		switch interface {
 		case "wl_compositor":
-			app.compositor = wl.wl_registry_bind(obj, name, &wl.wl_compositor_interface, min(version, 4))
+			app.compositor = wl.wl_registry_bind(obj, name, &wl.wl_compositor_interface, min(version, 6))
+		case "wl_output":
+			out := wl.wl_registry_bind(obj, name, &wl.wl_output_interface, min(version, 4))
+			out.handlers = &output_events
 		case "wl_shm":
 			app.shm = wl.wl_registry_bind(obj, name, &wl.wl_shm_interface, 1)
 		case "wl_subcompositor":
@@ -87,6 +96,24 @@ registry_events := wl.Wl_Registry_Events {
 			app.wm_base = wl.wl_registry_bind(obj, name, &wl.xdg_wm_base_interface, min(version, 4))
 			app.wm_base.handlers = &wm_base_events
 		}
+	},
+}
+
+output_events := wl.Wl_Output_Events {
+	mode = proc(obj: ^wl.Object, flags: u32, width: i32, height: i32, refresh: i32) {
+		emit("output_mode %d %d", width, height)
+	},
+	scale = proc(obj: ^wl.Object, factor: i32) {
+		emit("output_scale %d", factor)
+	},
+}
+
+surface_events := wl.Wl_Surface_Events {
+	enter = proc(obj: ^wl.Object, output: ^wl.Object) {
+		emit("surface_enter")
+	},
+	preferred_buffer_scale = proc(obj: ^wl.Object, factor: i32) {
+		emit("preferred_buffer_scale %d", factor)
 	},
 }
 
@@ -178,9 +205,12 @@ toplevel_events := wl.Xdg_Toplevel_Events {
 }
 
 // Test pattern: four quadrants (red, green, blue, white) inside a 4px black border.
+// w, h are logical; the buffer is app.scale times larger.
 draw :: proc(w, h: int) {
-	stride := w * 4
-	size := stride * h
+	n := app.scale
+	bw, bh := w * n, h * n
+	stride := bw * 4
+	size := stride * bh
 	fd, err := linux.memfd_create("autode-test", {.CLOEXEC})
 	if err != .NONE {
 		emit("error memfd")
@@ -193,11 +223,13 @@ draw :: proc(w, h: int) {
 		emit("error mmap")
 		return
 	}
-	px := ([^]u32)(ptr)[:w * h]
-	for y in 0 ..< h {
-		for x in 0 ..< w {
+	px := ([^]u32)(ptr)[:bw * bh]
+	for by in 0 ..< bh {
+		for bx in 0 ..< bw {
+			x, y := bx / n, by / n // logical pixel
 			c: u32
 			switch {
+			case n > 1 && x >= 8 && x < 24 && y >= 8 && y < 24: c = (bx + by) % 2 == 0 ? 0xffffffff : 0xff000000
 			case x < 4 || y < 4 || x >= w - 4 || y >= h - 4: c = 0xff000000
 			case app.caret_on && x >= 40 && x < 42 && y >= 30 && y < 46: c = 0xff000000
 			case app.animate && x >= app.anim_x && x < app.anim_x + 20: c = 0xffffff00
@@ -206,17 +238,20 @@ draw :: proc(w, h: int) {
 			case x < w / 2: c = 0xff0000ff
 			case: c = 0xffffffff
 			}
-			px[y * w + x] = c
+			px[by * bw + bx] = c
 		}
 	}
 	linux.munmap(ptr, uint(size))
 
 	pool := wl.wl_shm_create_pool(app.shm, fd, i32(size))
-	buffer := wl.wl_shm_pool_create_buffer(pool, 0, i32(w), i32(h), i32(stride), u32(wl.Wl_Shm_Format.xrgb8888))
+	buffer := wl.wl_shm_pool_create_buffer(pool, 0, i32(bw), i32(bh), i32(stride), u32(wl.Wl_Shm_Format.xrgb8888))
 	wl.wl_shm_pool_destroy(pool)
 	buffer.handlers = &buffer_events
+	if n > 1 {
+		wl.wl_surface_set_buffer_scale(app.surface, i32(n))
+	}
 	wl.wl_surface_attach(app.surface, buffer, 0, 0)
-	wl.wl_surface_damage_buffer(app.surface, 0, 0, i32(w), i32(h))
+	wl.wl_surface_damage_buffer(app.surface, 0, 0, i32(bw), i32(bh))
 	request_frame()
 	wl.wl_surface_commit(app.surface)
 	app.drawn_w = w
@@ -385,6 +420,7 @@ main :: proc() {
 	app.width = 320
 	app.height = 240
 	app.title = "Auto DE Test Client"
+	app.scale = 1
 	args := os.args[1:]
 	for i := 0; i < len(args); i += 1 {
 		switch {
@@ -411,6 +447,10 @@ main :: proc() {
 			i += 1
 			app.copy_text = args[i]
 			app.has_copy = true
+		case args[i] == "--scale" && i + 1 < len(args):
+			i += 1
+			app.scale, _ = strconv.parse_int(args[i])
+			app.scale = max(app.scale, 1)
 		case args[i] == "--title" && i + 1 < len(args):
 			i += 1
 			app.title = args[i]
@@ -451,6 +491,7 @@ main :: proc() {
 	}
 
 	app.surface = wl.wl_compositor_create_surface(app.compositor)
+	app.surface.handlers = &surface_events
 	app.xdg = wl.xdg_wm_base_get_xdg_surface(app.wm_base, app.surface)
 	app.xdg.handlers = &xdg_surface_events
 	app.toplevel = wl.xdg_surface_get_toplevel(app.xdg)

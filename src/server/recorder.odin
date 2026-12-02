@@ -132,8 +132,10 @@ method_record_start :: proc(req: ^Request) {
 	rec.timer = Watch{fd = tfd, callback = on_record_tick}
 	loop_add(&srv.loop, &rec.timer, {.IN})
 	rec.start_ns = now_ns()
-	// x, y: logical position; width, height: the frame size of the video (physical).
-	reply(req, struct { path: string, fps: int, x, y, width, height: int }{rec.path, fps, area.x, area.y, pa.w, pa.h})
+	// x, y: logical position; width, height: the frame size of the video (physical);
+	// scale: video pixels per logical pixel.
+	reply(req, struct { path: string, fps: int, x, y, width, height: int, scale: f64 }{
+		rec.path, fps, area.x, area.y, pa.w, pa.h, scale_f64()})
 }
 
 param_nested_int :: proc(req: ^Request, obj_key, key: string) -> (int, bool) {

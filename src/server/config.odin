@@ -1,7 +1,9 @@
 package server
 
 import "core:encoding/ini"
+import "core:fmt"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 
 // Config file (INI):
@@ -9,6 +11,7 @@ import "core:strings"
 //   [session]
 //   clock = 12:00            ; freeze the taskbar clock (deterministic screenshots)
 //   xwayland = on            ; run X11 apps through Xwayland (like --xwayland)
+//   scale = 2                ; output scale (like --scale)
 //
 //   [app.1-terminal]         ; start menu entries, sorted by section name
 //   name = Terminal
@@ -18,18 +21,26 @@ Config :: struct {
 	apps:     [dynamic]App_Entry,
 	clock:    string,
 	xwayland: bool,
+	scale120: int, // 0 = not set
 }
 
-load_config :: proc(path: string) -> (cfg: Config, ok: bool) {
-	m, err := ini.load_map_from_path(path, context.allocator)
-	if err != nil {
-		return {}, false
+// err is set for a file that was read but has an invalid value.
+load_config :: proc(path: string) -> (cfg: Config, ok: bool, err: string) {
+	m, lerr := ini.load_map_from_path(path, context.allocator)
+	if lerr != nil {
+		return {}, false, ""
 	}
 	if session, has := m["session"]; has {
 		cfg.clock = session["clock"]
 		switch session["xwayland"] {
 		case "on", "true", "yes", "1":
 			cfg.xwayland = true
+		}
+		if v, has_scale := session["scale"]; has_scale {
+			cfg.scale120, err = parse_scale(v)
+			if err != "" {
+				return cfg, false, err
+			}
 		}
 	}
 	sections: [dynamic]string
@@ -52,7 +63,24 @@ load_config :: proc(path: string) -> (cfg: Config, ok: bool) {
 		}
 		append(&cfg.apps, App_Entry{name = label, command = cmd})
 	}
-	return cfg, true
+	return cfg, true, ""
+}
+
+// Output scale from --scale or [session] scale, in 120ths. Only integer scales
+// 1 to 4 for now; fractional ones come with wp_fractional_scale_v1.
+parse_scale :: proc(s: string) -> (scale120: int, err: string) {
+	f, ok := strconv.parse_f64(strings.trim_space(s))
+	if !ok {
+		return 0, fmt.tprintf("invalid scale %q", s)
+	}
+	if f < 1 || f > 4 {
+		return 0, "scale must be from 1 to 4"
+	}
+	scale120 = int(f * 120 + 0.5)
+	if scale120 % 120 != 0 {
+		return 0, "fractional scale not supported yet"
+	}
+	return scale120, ""
 }
 
 // Split a command line on whitespace, honoring '...' and "..." quoting.

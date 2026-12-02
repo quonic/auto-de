@@ -80,6 +80,9 @@ STRIP_ENV := []string {
 	"CHROME_DESKTOP", "ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ATTACH_CONSOLE", "GIO_LAUNCHED_DESKTOP_FILE",
 	"GIO_LAUNCHED_DESKTOP_FILE_PID", "BAMF_DESKTOP_FILE_HINT", "DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN",
 	"AUTODE_CTL", "XAUTHORITY", // our Xwayland needs no auth
+	// the host's HiDPI settings: apps take the scale from our wl_output (launch env can set them)
+	"GDK_SCALE", "GDK_DPI_SCALE", "QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_AUTO_SCREEN_SCALE_FACTOR",
+	"ELM_SCALE",
 }
 
 env_key :: proc(kv: string) -> string {

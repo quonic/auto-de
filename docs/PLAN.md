@@ -581,39 +581,77 @@ Notes on what was built:
 
 #### 10.2 Integer scale
 
-- [ ] `--scale N` and `[session] scale = N`. Accepted: 1 ≤ N ≤ 4. Here only integers; a
+- [x] `--scale N` and `[session] scale = N`. Accepted: 1 ≤ N ≤ 4. Here only integers; a
       fractional value gives the error `fractional scale not supported yet`. Usage text,
       USAGE.md. The ready line adds `scale=N` when the scale is not 1.
-- [ ] `wl_output`: `scale`, physical `mode`, geometry in mm from the logical size.
-- [ ] `wl_surface.enter` for every surface that becomes visible on the output: toplevels
+- [x] `wl_output`: `scale`, physical `mode`, geometry in mm from the logical size.
+- [x] `wl_surface.enter` for every surface that becomes visible on the output: toplevels
       (today), popups, subsurfaces, overlays and cursor surfaces. GTK3 chooses its scale from
       the outputs its surface entered.
-- [ ] `wl_surface.preferred_buffer_scale` (wl_surface v6; we advertise wl_compositor v6
+- [x] `wl_surface.preferred_buffer_scale` (wl_surface v6; we advertise wl_compositor v6
       already) and `preferred_buffer_transform` (normal), sent with the first enter.
-- [ ] Compositing: 1:1 copy when the buffer size is equal to the physical size, else
+- [x] Compositing: 1:1 copy when the buffer size is equal to the physical size, else
       nearest-neighbour (`blit_scaled`). A scale-1 client on a scale-2 output is pixel-doubled.
-- [ ] The shell and the software cursor at scale 2 through the canvas (pixel-doubled).
+- [x] The shell and the software cursor at scale 2 through the canvas (pixel-doubled).
       Client cursor surfaces follow their buffer scale; cursor-shape bitmaps are magnified.
-- [ ] `get_state.output` adds `scale` (number), `physical_width` and `physical_height`.
+- [x] `get_state.output` adds `scale` (number), `physical_width` and `physical_height`.
       `width`/`height` stay logical.
-- [ ] Screenshot reply `scale` = output scale × requested downscale. The `scale` parameter
+- [x] Screenshot reply `scale` = output scale × requested downscale. The `scale` parameter
       stays a downscale factor in (0, 1] of the physical image. MCP default `1 / scale` (see
       above). Update the `MCP_INSTRUCTIONS` text about coordinates.
-- [ ] Recordings are physical size. The `region` is logical.
-- [ ] Nested: the host window keeps the logical size. The host buffer is physical, with
+- [x] Recordings are physical size. The `region` is logical.
+- [x] Nested: the host window keeps the logical size. The host buffer is physical, with
       `wl_surface.set_buffer_scale(scale)`. Host pointer coordinates are logical already.
-- [ ] Remove the host scale variables from the environment of launched apps (see above).
-- [ ] Xwayland, for now: the Xwayland client sees `wl_output` scale 1 and the logical size as
+- [x] Remove the host scale variables from the environment of launched apps (see above).
+- [x] Xwayland, for now: the Xwayland client sees `wl_output` scale 1 and the logical size as
       its mode, so X apps behave as at scale 1 and are magnified (per-client output events,
       based on the global filter from 9.3).
-- [ ] `tests/test_client`: `--scale N` (sets `buffer_scale N`, draws its pattern at N×) and
+- [x] `tests/test_client`: `--scale N` (sets `buffer_scale N`, draws its pattern at N×) and
       prints `enter`, `preferred_buffer_scale` and the output scale it gets.
-- [ ] Integration tests at scale 2: golden of the desktop with a scale-1 client (magnified) and
+- [x] Integration tests at scale 2: golden of the desktop with a scale-1 client (magnified) and
       a scale-2 client (1:1); `get_state` values are logical; a `mouse_click` at a logical
       point arrives at the expected surface-local position; screenshot reply `scale` is 2;
       `region` screenshot and `wait_for_change` with a logical region. All scale-1 goldens stay
       identical. `tests/mcp_smoke.py`: screenshot at scale 2 (default logical size, `scale: 1`
       gives the physical size).
+
+Notes on what was built:
+
+- `parse_scale` (`src/server/config.odin`) is shared by `--scale` and `[session] scale`;
+  values outside 1 to 4 fail with `scale must be from 1 to 4`. `--scale` wins over the config.
+  `autode mcp` passes `--scale` on.
+- `client_buffer_scale(client)` (`scale.odin`) is the integer scale a client is told to render
+  at: `ceil(scale)`, and 1 for Xwayland. It is used by `wl_output.scale` and
+  `preferred_buffer_scale`. `bind_output` sends Xwayland the logical size as its mode; the
+  other clients get the physical mode. `wl_output` events now follow the bound version
+  (`scale`/`done` from v2, `name`/`description` from v4).
+- `surface_enter_output(s)` (`scale.odin`) sends `wl_surface.enter` once per surface, with
+  `preferred_buffer_scale` and `preferred_buffer_transform` (v6) the first time, and descends
+  into subsurfaces. Called when a toplevel maps, a popup maps, an X override-redirect window
+  is shown or paired, a subsurface is added to a parent that entered, and a surface becomes
+  the cursor. A `wl_output` bound later is entered by the client's surfaces that entered.
+  There is no `leave` (one output).
+- Compositing, the shell, the software cursor and client cursor surfaces needed no change
+  after 10.1 (`draw_surface` already chooses 1:1 or nearest-neighbour by size).
+- Screenshots: the control method has a new parameter `logical: true` (downscale to the
+  logical size); the MCP tool sends it when the agent gives no `scale`, so the MCP side needs
+  no session state. At output scale 1 the downscale stays `scale_nearest` (byte-identical
+  to before); at a larger scale it is the new `render.scale_area`, an exact integer area
+  average for any factor in (0, 1] (10.4 can build `blit_scaled_area` on its `area_taps`).
+- The `record_start` reply has `scale` (video pixels per logical pixel) besides the logical
+  `x`, `y` and the physical `width`, `height`.
+- Nested: `set_buffer_scale(N)` on the host surface; the host must have `wl_compositor` v3
+  (else an error at startup).
+- `test_client --scale N` draws the same logical pattern plus a 1-physical-pixel checkerboard
+  in the red quadrant, so a golden shows whether the buffer was copied 1:1. It binds
+  `wl_compositor` v6 and `wl_output` and always prints `output_mode`, `output_scale`,
+  `surface_enter` and `preferred_buffer_scale`.
+- Golden `scale2_desktop.png`: checked pixel by pixel, the whole screen is exact 2x2 blocks
+  except the 16x16 logical checkerboard of the scale-2 client (1 px alternation).
+- Found on the way (separate commit): a session never rendered its first frame until
+  something damaged the screen, so a session with no clients was black (also in a view-only
+  `--nested` window). The `desktop_empty` golden had recorded that black image since
+  milestone 2; it now shows the desktop.
 
 #### 10.3 xdg_output and Xwayland at scale > 1
 

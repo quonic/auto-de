@@ -253,6 +253,9 @@ xdg_surface_commit :: proc(x: ^Xdg_Surface) {
 		if was != p.mapped {
 			update_keyboard_focus()
 		}
+		if p.mapped {
+			surface_enter_output(x.surface)
+		}
 	}
 }
 

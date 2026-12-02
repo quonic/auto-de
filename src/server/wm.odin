@@ -232,13 +232,7 @@ window_map :: proc(w: ^Window) {
 		window_set_position(w, x + ins.l, y + ins.t)
 	}
 	// Tell the client which output it is on.
-	if s := window_surface(w); s != nil {
-		for o in srv.outputs {
-			if o.conn == s.obj.conn {
-				wl.wl_surface_send_enter(s.obj, o)
-			}
-		}
-	}
+	surface_enter_output(window_surface(w))
 	window_focus(w)
 	damage_all()
 }

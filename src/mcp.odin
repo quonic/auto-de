@@ -17,7 +17,9 @@ AUTODE_VERSION :: "0.1.0"
 
 MCP_INSTRUCTIONS :: `Auto DE is a virtual Wayland desktop (classic Windows-95-like look) for testing GUI apps.
 Workflow: launch_app -> wait_for_window -> screenshot / get_state -> click / type_text / press_key -> wait_for_idle or wait_for_change -> screenshot.
-Coordinates are screen pixels (origin top-left) of the full-size screen. If you request a scaled screenshot, divide image coordinates by "scale".
+Coordinates are logical screen pixels (origin top-left), the same at every output scale. A screenshot's "scale" is image pixels per
+logical pixel: screen x = x + image_x / scale. At an output scale above 1 (get_state.output.scale, a HiDPI session) screenshots are
+reduced to the logical size by default (scale 1); pass scale=1 for the full physical image (scale is then the output scale).
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
 instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text supports ASCII.
@@ -37,10 +39,10 @@ TIMEOUT_PROP :: `"timeout_ms":{"type":"integer","description":"Default 10000"}`
 
 TOOLS := []Tool {
 	{"screenshot", "screenshot",
-		"Capture the screen (or one window / region) as a PNG image. Returns the image plus its offset and scale.",
-		`{"type":"object","properties":{"window_id":{"type":"integer","description":"Capture only this window (including its frame)"},` + REGION_PROP + `,"scale":{"type":"number","description":"Downscale factor in (0,1], default 1"},"include_cursor":{"type":"boolean","description":"Draw the mouse cursor, default false"}}}`},
+		"Capture the screen (or one window / region) as a PNG image. Returns the image plus its offset and scale (image pixels per logical pixel).",
+		`{"type":"object","properties":{"window_id":{"type":"integer","description":"Capture only this window (including its frame)"},` + REGION_PROP + `,"scale":{"type":"number","description":"Downscale factor in (0,1] of the physical image. Default: the logical size (1 / output scale; 1 at output scale 1). 1 = full physical image"},"include_cursor":{"type":"boolean","description":"Draw the mouse cursor, default false"}}}`},
 	{"get_state", "get_state",
-		"Structured description of the desktop: windows (id, title, app_id, pid, backend wayland/x11, frame x/y/width/height, content rect, focused/minimized/maximized), desktop UI elements with ids and bounds, pointer position, keyboard focus and modifiers.",
+		"Structured description of the desktop: output size (logical) and scale, windows (id, title, app_id, pid, backend wayland/x11, frame x/y/width/height, content rect, focused/minimized/maximized), desktop UI elements with ids and bounds, pointer position, keyboard focus and modifiers. All coordinates are logical.",
 		`{"type":"object","properties":{}}`},
 	{"click", "mouse_click",
 		"Move the mouse and click. Give x/y or target. count=2 double-clicks.",
@@ -115,7 +117,7 @@ cmd_mcp :: proc(args: []string) -> int {
 		case a == "--attach" && i + 1 < len(args):
 			i += 1
 			attach = args[i]
-		case (a == "--size" || a == "--config" || a == "--clock") && i + 1 < len(args):
+		case (a == "--size" || a == "--scale" || a == "--config" || a == "--clock") && i + 1 < len(args):
 			append(&run_args, a, args[i + 1])
 			i += 1
 		case a == "--isolate-home" || a == "--nested" || a == "--xwayland":
@@ -360,6 +362,12 @@ call_tool :: proc(name: string, args: json.Object) -> string {
 	case "mouse_button":
 		action, _ := args["action"].(json.String)
 		method = action == "up" ? "mouse_up" : "mouse_down"
+	case "screenshot":
+		// Default: the logical size, so image pixels match the coordinates the agent
+		// clicks and the image costs the same as at scale 1.
+		if _, has := args["scale"]; !has {
+			args["logical"] = json.Boolean(true)
+		}
 	case "launch_app":
 		if cmd, is_str := args["command"].(json.String); is_str {
 			parts := server.split_command(string(cmd))

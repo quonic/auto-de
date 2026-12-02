@@ -162,3 +162,83 @@ blit_scaled :: proc(dst: ^Image, src: ^Image, sx, sy, sw, sh: f64, dx, dy, dw, d
 		}
 	}
 }
+
+// One source pixel's share of a destination pixel (scale_area).
+@(private = "file")
+Area_Tap :: struct {
+	src:    int,
+	weight: int,
+}
+
+// Taps for one axis: destination pixel d covers source pixels
+// taps[first[d]:first[d + 1]]. In units where a source pixel is dst_n wide and a
+// destination pixel is src_n wide, both cover the same length, so every weight is
+// an exact integer and the weights of one destination pixel add up to src_n.
+@(private = "file")
+area_taps :: proc(src_n, dst_n: int, allocator := context.temp_allocator) -> (taps: []Area_Tap, first: []int) {
+	out := make([dynamic]Area_Tap, 0, src_n + dst_n, allocator)
+	first = make([]int, dst_n + 1, allocator)
+	for d in 0 ..< dst_n {
+		first[d] = len(out)
+		lo, hi := d * src_n, (d + 1) * src_n
+		for i := lo / dst_n; i * dst_n < hi; i += 1 {
+			w := min((i + 1) * dst_n, hi) - max(i * dst_n, lo)
+			if w > 0 {
+				append(&out, Area_Tap{i, w})
+			}
+		}
+	}
+	first[dst_n] = len(out)
+	return out[:], first
+}
+
+// Area-average downscale by a factor (0 < scale <= 1), integer math only: every
+// output pixel is the exact average of the source area it covers, rounded half up,
+// so the result is the same on every run. The output size is the same as
+// scale_nearest's. Used to reduce HiDPI screenshots to the logical size.
+scale_area :: proc(src: ^Image, scale: f64, allocator := context.allocator) -> Image {
+	w := max(int(f64(src.width) * scale + 0.5), 1)
+	h := max(int(f64(src.height) * scale + 0.5), 1)
+	out := Image{width = w, height = h, pixels = make([]u32, w * h, allocator), alpha = src.alpha}
+	if src.width == 0 || src.height == 0 {
+		return out
+	}
+	xt, xf := area_taps(src.width, w)
+	yt, yf := area_taps(src.height, h)
+	defer {
+		delete(xt, context.temp_allocator)
+		delete(xf, context.temp_allocator)
+		delete(yt, context.temp_allocator)
+		delete(yf, context.temp_allocator)
+	}
+	acc := make([][4]u64, w, context.temp_allocator)
+	defer delete(acc, context.temp_allocator)
+	total := u64(src.width) * u64(src.height)
+	for y in 0 ..< h {
+		for &a in acc {
+			a = {}
+		}
+		for ty in yt[yf[y]:yf[y + 1]] {
+			row := src.pixels[ty.src * src.width:][:src.width]
+			for x in 0 ..< w {
+				hs: [4]u64
+				for tx in xt[xf[x]:xf[x + 1]] {
+					p := row[tx.src]
+					wt := u64(tx.weight)
+					hs[0] += u64(p >> 24) * wt
+					hs[1] += u64((p >> 16) & 0xff) * wt
+					hs[2] += u64((p >> 8) & 0xff) * wt
+					hs[3] += u64(p & 0xff) * wt
+				}
+				wy := u64(ty.weight)
+				acc[x] += hs * wy
+			}
+		}
+		dst := out.pixels[y * w:][:w]
+		for a, x in acc {
+			c := (a + total / 2) / total
+			dst[x] = u32(c[0]) << 24 | u32(c[1]) << 16 | u32(c[2]) << 8 | u32(c[3])
+		}
+	}
+	return out
+}

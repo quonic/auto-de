@@ -133,6 +133,7 @@ pointer_requests := wl.Wl_Pointer_Requests {
 			return
 		}
 		s.role = .Cursor
+		surface_enter_output(s) // cursor surfaces follow the output scale too
 		seat.cursor_surface = s
 		seat.cursor_hidden = false
 		seat.cursor_hot_x = int(hotspot_x)

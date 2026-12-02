@@ -20,6 +20,7 @@ Options :: struct {
 	nested:      bool, // show the session in a window on the host desktop
 	interactive: bool, // nested: forward host input into the session
 	xwayland:    bool, // run X11 apps through Xwayland (started on the first X connection)
+	scale120:    int,  // output scale in 120ths (0 = 1)
 }
 
 Global :: struct {
@@ -93,7 +94,7 @@ log :: proc(format: string, args: ..any) {
 run :: proc(opts: Options) -> int {
 	srv.width = opts.width
 	srv.height = opts.height
-	set_scale120(render.SCALE_1)
+	set_scale120(opts.scale120 > 0 ? opts.scale120 : render.SCALE_1)
 	srv.debug = opts.debug
 	echo_app_output = !opts.quiet
 	srv.fb = render.image_make(srv.phys_w, srv.phys_h)
@@ -133,13 +134,16 @@ run :: proc(opts: Options) -> int {
 		return 1
 	}
 
-	log("display %s  control %s  output %dx%d", srv.display_name, srv.control.path, srv.width, srv.height)
+	log("display %s  control %s  output %dx%d scale %s", srv.display_name, srv.control.path, srv.width, srv.height, scale_text())
 	// Machine-readable line for wrappers (autode mcp, test scripts).
+	ready := fmt.tprintf("AUTODE_READY display=%s control=%s", srv.display_name, srv.control.path)
 	if xwl.state != .Off {
-		fmt.printfln("AUTODE_READY display=%s control=%s xdisplay=%s", srv.display_name, srv.control.path, xwl.name)
-	} else {
-		fmt.printfln("AUTODE_READY display=%s control=%s", srv.display_name, srv.control.path)
+		ready = fmt.tprintf("%s xdisplay=%s", ready, xwl.name)
 	}
+	if srv.scale120 != render.SCALE_1 {
+		ready = fmt.tprintf("%s scale=%s", ready, scale_text())
+	}
+	fmt.println(ready)
 	os.flush(os.stdout)
 
 	if len(opts.command) > 0 {
@@ -148,7 +152,8 @@ run :: proc(opts: Options) -> int {
 		}
 	}
 
-	schedule_frame()
+	// The first frame: without it a session with no clients shows a black screen.
+	damage_all()
 	for !srv.quit {
 		loop_run_once(&srv.loop, -1)
 		after_dispatch()
@@ -470,15 +475,33 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 		}
 	}
 	append(&srv.outputs, obj)
-	// 96 dpi: mm = px * 25.4 / 96
+	// The size in mm is that of a 96 dpi logical screen (mm = px * 25.4 / 96): a HiDPI
+	// screen has the same size, with more pixels. The mode is physical.
 	wl.wl_output_send_geometry(obj, 0, 0, i32(srv.width * 254 / 960), i32(srv.height * 254 / 960),
 		i32(wl.Wl_Output_Subpixel.unknown), "AutoDE", "Virtual Display", i32(wl.Wl_Output_Transform.normal))
+	// Xwayland sees a scale-1 output of the logical size (X apps are magnified).
+	mode_w, mode_h := srv.phys_w, srv.phys_h
+	if client.is_xwayland {
+		mode_w, mode_h = srv.width, srv.height
+	}
 	wl.wl_output_send_mode(obj, u32(wl.Wl_Output_Mode.current) | u32(wl.Wl_Output_Mode.preferred),
-		i32(srv.width), i32(srv.height), 60000)
-	wl.wl_output_send_scale(obj, 1)
-	wl.wl_output_send_name(obj, "AUTODE-1")
-	wl.wl_output_send_description(obj, "Auto DE virtual output")
-	wl.wl_output_send_done(obj)
+		i32(mode_w), i32(mode_h), 60000)
+	if obj.version >= 2 {
+		wl.wl_output_send_scale(obj, i32(client_buffer_scale(client)))
+	}
+	if obj.version >= 4 {
+		wl.wl_output_send_name(obj, "AUTODE-1")
+		wl.wl_output_send_description(obj, "Auto DE virtual output")
+	}
+	if obj.version >= 2 {
+		wl.wl_output_send_done(obj)
+	}
+	// Surfaces of this client that are on the output already enter the new output too.
+	for s in srv.surfaces {
+		if s.client == client && s.entered {
+			wl.wl_surface_send_enter(s.obj, obj)
+		}
+	}
 }
 
 output_requests := wl.Wl_Output_Requests {
