@@ -51,6 +51,7 @@ Surface :: struct {
 	vp_src:       Rect_F,
 	vp_dst_w:     int,
 	vp_dst_h:     int,
+	fractional:   ^wl.Object, // wp_fractional_scale_v1 (fractional.odin)
 }
 
 surface_from :: proc(obj: ^wl.Object) -> ^Surface {
@@ -91,6 +92,9 @@ surface_destroyed :: proc(obj: ^wl.Object) {
 	surface_tree_destroyed(s)
 	if s.viewport != nil {
 		s.viewport.data = nil
+	}
+	if s.fractional != nil {
+		s.fractional.data = nil
 	}
 	if s.xwl_surface != nil {
 		s.xwl_surface.data = nil

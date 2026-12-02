@@ -14,6 +14,7 @@ PROTOCOLS=(
 	protocols/xdg-decoration-unstable-v1.xml
 	protocols/linux-dmabuf-v1.xml
 	protocols/viewporter.xml
+	protocols/fractional-scale-v1.xml
 	protocols/cursor-shape-v1.xml
 	protocols/single-pixel-buffer-v1.xml
 	protocols/xwayland-shell-v1.xml

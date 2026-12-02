@@ -192,6 +192,38 @@ area_taps :: proc(src_n, dst_n: int, allocator := context.temp_allocator) -> (ta
 	return out[:], first
 }
 
+// One destination row of an area average: out[i] is the average of the source area
+// that destination column x0 + i covers. ytaps are the row's taps; xt/xf the column
+// taps (area_taps). The source area starts at (sx, sy); total is the sum of the
+// weights of one destination pixel. acc is scratch space of len(out).
+@(private = "file")
+area_row :: proc(src: ^Image, sx, sy: int, ytaps, xt: []Area_Tap, xf: []int, x0: int, total: u64, acc: [][4]u64, out: []u32) {
+	for &a in acc {
+		a = {}
+	}
+	for ty in ytaps {
+		row := src.pixels[(sy + ty.src) * src.width + sx:]
+		wy := u64(ty.weight)
+		for i in 0 ..< len(out) {
+			hs: [4]u64
+			x := x0 + i
+			for tx in xt[xf[x]:xf[x + 1]] {
+				p := row[tx.src]
+				wt := u64(tx.weight)
+				hs[0] += u64(p >> 24) * wt
+				hs[1] += u64((p >> 16) & 0xff) * wt
+				hs[2] += u64((p >> 8) & 0xff) * wt
+				hs[3] += u64(p & 0xff) * wt
+			}
+			acc[i] += hs * wy
+		}
+	}
+	for a, i in acc {
+		c := (a + total / 2) / total
+		out[i] = u32(c[0]) << 24 | u32(c[1]) << 16 | u32(c[2]) << 8 | u32(c[3])
+	}
+}
+
 // Area-average downscale by a factor (0 < scale <= 1), integer math only: every
 // output pixel is the exact average of the source area it covers, rounded half up,
 // so the result is the same on every run. The output size is the same as
@@ -205,40 +237,60 @@ scale_area :: proc(src: ^Image, scale: f64, allocator := context.allocator) -> I
 	}
 	xt, xf := area_taps(src.width, w)
 	yt, yf := area_taps(src.height, h)
-	defer {
-		delete(xt, context.temp_allocator)
-		delete(xf, context.temp_allocator)
-		delete(yt, context.temp_allocator)
-		delete(yf, context.temp_allocator)
-	}
 	acc := make([][4]u64, w, context.temp_allocator)
-	defer delete(acc, context.temp_allocator)
+	defer {
+		delete(acc, context.temp_allocator)
+		delete(yf, context.temp_allocator)
+		delete(yt, context.temp_allocator)
+		delete(xf, context.temp_allocator)
+		delete(xt, context.temp_allocator)
+	}
 	total := u64(src.width) * u64(src.height)
 	for y in 0 ..< h {
-		for &a in acc {
-			a = {}
-		}
-		for ty in yt[yf[y]:yf[y + 1]] {
-			row := src.pixels[ty.src * src.width:][:src.width]
-			for x in 0 ..< w {
-				hs: [4]u64
-				for tx in xt[xf[x]:xf[x + 1]] {
-					p := row[tx.src]
-					wt := u64(tx.weight)
-					hs[0] += u64(p >> 24) * wt
-					hs[1] += u64((p >> 16) & 0xff) * wt
-					hs[2] += u64((p >> 8) & 0xff) * wt
-					hs[3] += u64(p & 0xff) * wt
-				}
-				wy := u64(ty.weight)
-				acc[x] += hs * wy
-			}
-		}
-		dst := out.pixels[y * w:][:w]
-		for a, x in acc {
-			c := (a + total / 2) / total
-			dst[x] = u32(c[0]) << 24 | u32(c[1]) << 16 | u32(c[2]) << 8 | u32(c[3])
-		}
+		area_row(src, 0, 0, yt[yf[y]:yf[y + 1]], xt, xf, 0, total, acc, out.pixels[y * w:][:w])
 	}
 	return out
+}
+
+// Area-average scaled copy, integer math only: the source rectangle (sx, sy, sw, sh)
+// of `src` (whole pixels, inside src) is drawn into (dx, dy, dw, dh), clipped to
+// `clip`. Every destination pixel is the exact average of the source area it covers,
+// rounded half up, so the result is the same on every run. Used for client buffers
+// that are reduced (a scale-2 buffer on a 1.5 output); a source with alpha is
+// blended (premultiplied, so averaging the channels is correct).
+blit_scaled_area :: proc(dst: ^Image, src: ^Image, sx, sy, sw, sh: int, dx, dy, dw, dh: int, clip: Rect) {
+	if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || sx < 0 || sy < 0 || sx + sw > src.width || sy + sh > src.height {
+		return
+	}
+	area := rect_intersect(rect_intersect({dx, dy, dw, dh}, image_rect(dst)), clip)
+	if rect_empty(area) {
+		return
+	}
+	xt, xf := area_taps(sw, dw)
+	yt, yf := area_taps(sh, dh)
+	acc := make([][4]u64, area.w, context.temp_allocator)
+	line := make([]u32, area.w, context.temp_allocator)
+	defer {
+		delete(line, context.temp_allocator)
+		delete(acc, context.temp_allocator)
+		delete(yf, context.temp_allocator)
+		delete(yt, context.temp_allocator)
+		delete(xf, context.temp_allocator)
+		delete(xt, context.temp_allocator)
+	}
+	total := u64(sw) * u64(sh)
+	for y in area.y ..< area.y + area.h {
+		ry := y - dy
+		area_row(src, sx, sy, yt[yf[ry]:yf[ry + 1]], xt, xf, area.x - dx, total, acc, line)
+		d := dst.pixels[y * dst.width + area.x:][:area.w]
+		if src.alpha {
+			for p, i in line {
+				d[i] = blend_over(d[i], p)
+			}
+		} else {
+			for p, i in line {
+				d[i] = p | 0xff000000
+			}
+		}
+	}
 }

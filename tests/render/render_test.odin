@@ -287,3 +287,82 @@ scale_area_averages_exactly :: proc(t: ^testing.T) {
 		testing.expect_value(t, p, 0xff336699)
 	}
 }
+
+@(test)
+blit_scaled_area_reduces_exactly :: proc(t: ^testing.T) {
+	// 2:1 of a 4x2 source rect (inside a larger source) at (3, 1) of the destination:
+	// each pixel is the exact average of a 2x2 block, rounded half up.
+	src := render.image_make(6, 3)
+	defer render.image_destroy(&src)
+	for &p in src.pixels {
+		p = 0xffff00ff // outside the source rect: must not be read
+	}
+	quad := []u32 {
+		0xff000000, 0xff0000ff, 0xffffffff, 0xffffffff,
+		0xff00ff00, 0xffff0000, 0xffffffff, 0xff000000,
+	}
+	for v, i in quad {
+		src.pixels[(1 + i / 4) * 6 + 1 + i % 4] = v
+	}
+	dst := render.image_make(6, 3)
+	defer render.image_destroy(&dst)
+	render.blit_scaled_area(&dst, &src, 1, 1, 4, 2, 3, 1, 2, 1, render.image_rect(&dst))
+	testing.expect_value(t, dst.pixels[1 * 6 + 3], 0xff404040)
+	testing.expect_value(t, dst.pixels[1 * 6 + 4], 0xffbfbfbf)
+	testing.expect_value(t, dst.pixels[1 * 6 + 2], 0)
+	testing.expect_value(t, dst.pixels[1 * 6 + 5], 0)
+
+	// A 1px checkerboard reduced 2:1 is uniform grey (127.5 rounds half up).
+	chk := render.image_make(8, 8)
+	defer render.image_destroy(&chk)
+	for &p, i in chk.pixels {
+		p = (i % 8 + i / 8) % 2 == 0 ? 0xffffffff : 0xff000000
+	}
+	half := render.image_make(4, 4)
+	defer render.image_destroy(&half)
+	render.blit_scaled_area(&half, &chk, 0, 0, 8, 8, 0, 0, 4, 4, render.image_rect(&half))
+	for p in half.pixels {
+		testing.expect_value(t, p, 0xff808080)
+	}
+
+	// 4:3 (a scale-2 buffer on a 1.5 output): the whole-image result equals scale_area,
+	// the same input gives the same bytes, and a clipped blit is a crop of the full one.
+	big := render.image_make(12, 12)
+	defer render.image_destroy(&big)
+	for &p, i in big.pixels {
+		p = 0xff000000 | u32(i * 37 % 256) << 16 | u32(i * 91 % 256) << 8 | u32(i * 13 % 256)
+	}
+	ref := render.scale_area(&big, 0.75)
+	defer render.image_destroy(&ref)
+	a := render.image_make(9, 9)
+	defer render.image_destroy(&a)
+	b := render.image_make(9, 9)
+	defer render.image_destroy(&b)
+	render.blit_scaled_area(&a, &big, 0, 0, 12, 12, 0, 0, 9, 9, render.image_rect(&a))
+	render.blit_scaled_area(&b, &big, 0, 0, 12, 12, 0, 0, 9, 9, render.image_rect(&b))
+	testing.expect(t, slice.equal(a.pixels, ref.pixels))
+	testing.expect(t, slice.equal(a.pixels, b.pixels))
+	c := render.image_make(9, 9)
+	defer render.image_destroy(&c)
+	clip := render.Rect{2, 3, 5, 4}
+	render.blit_scaled_area(&c, &big, 0, 0, 12, 12, 0, 0, 9, 9, clip)
+	for y in 0 ..< 9 {
+		for x in 0 ..< 9 {
+			want := render.rect_contains(clip, x, y) ? a.pixels[y * 9 + x] : 0
+			testing.expect_value(t, c.pixels[y * 9 + x], want)
+		}
+	}
+
+	// Premultiplied alpha: half-transparent black over white, averaged then blended.
+	al := render.image_make(2, 2)
+	defer render.image_destroy(&al)
+	al.alpha = true
+	for &p in al.pixels {
+		p = 0x80000000
+	}
+	wd := render.image_make(1, 1)
+	defer render.image_destroy(&wd)
+	wd.pixels[0] = 0xffffffff
+	render.blit_scaled_area(&wd, &al, 0, 0, 2, 2, 0, 0, 1, 1, render.image_rect(&wd))
+	testing.expect_value(t, wd.pixels[0], render.blend_over(0xffffffff, 0x80000000))
+}

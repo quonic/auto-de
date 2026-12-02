@@ -3,10 +3,14 @@
 // receives to stdout, one per line, so tests can assert on them.
 //
 //   test_client [--size WxH] [--title TEXT] [--blink MS] [--animate] [--subsurface] [--csd]
-//               [--paste read|print|stall] [--copy TEXT] [--scale N]
+//               [--paste read|print|stall] [--copy TEXT] [--scale N] [--fractional]
 //   --scale N:     buffer scale N: the buffer is N times the window size, the pattern is
 //                  the same in logical pixels plus a 1-physical-pixel checkerboard in the
 //                  red quadrant (sharp only when the buffer is copied 1:1)
+//   --fractional:  wp_fractional_scale_v1 + wp_viewport: prints "fractional_scale N"
+//                  (120ths), renders into a buffer of size * N / 120 (rounded half up) with the
+//                  same pattern and checkerboard, and sets the viewport destination to
+//                  the logical size
 //   Always prints "output_mode W H", "output_scale N", "surface_enter" and
 //   "preferred_buffer_scale N" as they arrive.
 //   --paste read:  receive each text selection, read it to EOF, print "paste N" (bytes)
@@ -60,6 +64,10 @@ App :: struct {
 	ddm:        ^wl.Object,
 	stalled:    [dynamic]linux.Fd, // read ends kept open and never read
 	scale:      int, // --scale: buffer scale (1 = none set)
+	fractional: bool, // --fractional
+	frac_mgr:   ^wl.Object,
+	viewport:   ^wl.Object,
+	scale120:   int, // preferred scale from wp_fractional_scale_v1 (0 = none yet)
 }
 
 app: App
@@ -83,6 +91,8 @@ registry_events := wl.Wl_Registry_Events {
 			app.subcomp = wl.wl_registry_bind(obj, name, &wl.wl_subcompositor_interface, 1)
 		case "wp_viewporter":
 			app.viewporter = wl.wl_registry_bind(obj, name, &wl.wp_viewporter_interface, 1)
+		case "wp_fractional_scale_manager_v1":
+			app.frac_mgr = wl.wl_registry_bind(obj, name, &wl.wp_fractional_scale_manager_v1_interface, 1)
 		case "wp_single_pixel_buffer_manager_v1":
 			app.spb = wl.wl_registry_bind(obj, name, &wl.wp_single_pixel_buffer_manager_v1_interface, 1)
 		case "zxdg_decoration_manager_v1":
@@ -114,6 +124,17 @@ surface_events := wl.Wl_Surface_Events {
 	},
 	preferred_buffer_scale = proc(obj: ^wl.Object, factor: i32) {
 		emit("preferred_buffer_scale %d", factor)
+	},
+}
+
+fractional_scale_events := wl.Wp_Fractional_Scale_V1_Events {
+	preferred_scale = proc(obj: ^wl.Object, scale: u32) {
+		emit("fractional_scale %d", scale)
+		changed := app.scale120 != int(scale)
+		app.scale120 = int(scale)
+		if changed && app.drawn_w > 0 {
+			draw(app.drawn_w, app.drawn_h)
+		}
 	},
 }
 
@@ -204,11 +225,19 @@ toplevel_events := wl.Xdg_Toplevel_Events {
 	},
 }
 
+// Physical buffer coordinate of a logical one at scale s120 (round half up), as the
+// compositor computes it: a buffer of phys(w) x phys(h) is copied 1:1.
+phys :: proc(v, s120: int) -> int {
+	return (v * s120 + 60) / 120
+}
+
 // Test pattern: four quadrants (red, green, blue, white) inside a 4px black border.
-// w, h are logical; the buffer is app.scale times larger.
+// w, h are logical; the buffer is app.scale times larger (or phys() of w, h with
+// --fractional).
 draw :: proc(w, h: int) {
 	n := app.scale
-	bw, bh := w * n, h * n
+	s120 := app.fractional ? max(app.scale120, 120) : n * 120
+	bw, bh := phys(w, s120), phys(h, s120)
 	stride := bw * 4
 	size := stride * bh
 	fd, err := linux.memfd_create("autode-test", {.CLOEXEC})
@@ -226,10 +255,10 @@ draw :: proc(w, h: int) {
 	px := ([^]u32)(ptr)[:bw * bh]
 	for by in 0 ..< bh {
 		for bx in 0 ..< bw {
-			x, y := bx / n, by / n // logical pixel
+			x, y := (bx * 120 + 59) / s120, (by * 120 + 59) / s120 // logical pixel: phys(x) <= bx < phys(x + 1)
 			c: u32
 			switch {
-			case n > 1 && x >= 8 && x < 24 && y >= 8 && y < 24: c = (bx + by) % 2 == 0 ? 0xffffffff : 0xff000000
+			case s120 > 120 && x >= 8 && x < 24 && y >= 8 && y < 24: c = (bx + by) % 2 == 0 ? 0xffffffff : 0xff000000
 			case x < 4 || y < 4 || x >= w - 4 || y >= h - 4: c = 0xff000000
 			case app.caret_on && x >= 40 && x < 42 && y >= 30 && y < 46: c = 0xff000000
 			case app.animate && x >= app.anim_x && x < app.anim_x + 20: c = 0xffffff00
@@ -247,7 +276,9 @@ draw :: proc(w, h: int) {
 	buffer := wl.wl_shm_pool_create_buffer(pool, 0, i32(bw), i32(bh), i32(stride), u32(wl.Wl_Shm_Format.xrgb8888))
 	wl.wl_shm_pool_destroy(pool)
 	buffer.handlers = &buffer_events
-	if n > 1 {
+	if app.viewport != nil {
+		wl.wp_viewport_set_destination(app.viewport, i32(w), i32(h))
+	} else if n > 1 {
 		wl.wl_surface_set_buffer_scale(app.surface, i32(n))
 	}
 	wl.wl_surface_attach(app.surface, buffer, 0, 0)
@@ -451,6 +482,8 @@ main :: proc() {
 			i += 1
 			app.scale, _ = strconv.parse_int(args[i])
 			app.scale = max(app.scale, 1)
+		case args[i] == "--fractional":
+			app.fractional = true
 		case args[i] == "--title" && i + 1 < len(args):
 			i += 1
 			app.title = args[i]
@@ -492,6 +525,15 @@ main :: proc() {
 
 	app.surface = wl.wl_compositor_create_surface(app.compositor)
 	app.surface.handlers = &surface_events
+	if app.fractional {
+		if app.frac_mgr == nil || app.viewporter == nil {
+			fmt.eprintln("test_client: --fractional needs wp_fractional_scale_manager_v1 and wp_viewporter")
+			os.exit(1)
+		}
+		fs := wl.wp_fractional_scale_manager_v1_get_fractional_scale(app.frac_mgr, app.surface)
+		fs.handlers = &fractional_scale_events
+		app.viewport = wl.wp_viewporter_get_viewport(app.viewporter, app.surface)
+	}
 	app.xdg = wl.xdg_wm_base_get_xdg_surface(app.wm_base, app.surface)
 	app.xdg.handlers = &xdg_surface_events
 	app.toplevel = wl.xdg_surface_get_toplevel(app.xdg)

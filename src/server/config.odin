@@ -66,8 +66,8 @@ load_config :: proc(path: string) -> (cfg: Config, ok: bool, err: string) {
 	return cfg, true, ""
 }
 
-// Output scale from --scale or [session] scale, in 120ths. Only integer scales
-// 1 to 4 for now; fractional ones come with wp_fractional_scale_v1.
+// Output scale from --scale or [session] scale, in 120ths: 1 to 4, rounded to the
+// nearest 1/120 (the unit of wp_fractional_scale_v1), so 1.5 is 180.
 parse_scale :: proc(s: string) -> (scale120: int, err: string) {
 	f, ok := strconv.parse_f64(strings.trim_space(s))
 	if !ok {
@@ -76,11 +76,7 @@ parse_scale :: proc(s: string) -> (scale120: int, err: string) {
 	if f < 1 || f > 4 {
 		return 0, "scale must be from 1 to 4"
 	}
-	scale120 = int(f * 120 + 0.5)
-	if scale120 % 120 != 0 {
-		return 0, "fractional scale not supported yet"
-	}
-	return scale120, ""
+	return int(f * 120 + 0.5), ""
 }
 
 // Split a command line on whitespace, honoring '...' and "..." quoting.

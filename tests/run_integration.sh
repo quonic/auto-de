@@ -240,8 +240,6 @@ SERVER_PID=$!
 for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
 grep -q 'AUTODE_READY .* scale=2' "$WORK/server.out" || fail "no scale=2 in the ready line"
 state_is "d['output'] == {'width': 640, 'height': 480, 'scale': 2.0, 'physical_width': 1280, 'physical_height': 960}" || fail "get_state output at scale 2"
-"$AUTODE" run --scale 1.5 > /dev/null 2> "$WORK/scale.err" && fail "--scale 1.5 must fail"
-grep -q 'fractional scale not supported yet' "$WORK/scale.err" || fail "fractional scale error: $(cat "$WORK/scale.err")"
 "$AUTODE" run --scale 5 > /dev/null 2>&1 && fail "--scale 5 must fail"
 S1=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Scale1\",\"--size\",\"160x120\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
 ctl wait_for_window title=Scale1 >/dev/null || fail "scale-1 client window"
@@ -288,6 +286,64 @@ wait "$NESTED_PID" || fail "nested exit at scale 2"
 ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status at scale 2"
 SERVER_PID=
+
+echo "test: fractional output scale 1.5 (wp_fractional_scale_v1, area-average reduction)"
+"$AUTODE" run --scale 4.5 > /dev/null 2>&1 && fail "--scale 4.5 must fail"
+# Run twice: the screenshots must be byte-identical. The second run gives 1.5004, which
+# rounds to the nearest 1/120 (180).
+for RUN in 1 2; do
+	SCALE_ARG=$([[ $RUN == 1 ]] && echo 1.5 || echo 1.5004)
+	"$AUTODE" run --size 640x480 --scale "$SCALE_ARG" --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	grep -q 'AUTODE_READY .* scale=1.5$' "$WORK/server.out" || fail "no scale=1.5 in the ready line (run $RUN)"
+	state_is "d['output'] == {'width': 640, 'height': 480, 'scale': 1.5, 'physical_width': 960, 'physical_height': 720}" || fail "get_state output at scale 1.5"
+	S1=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Scale1\",\"--size\",\"160x120\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title=Scale1 >/dev/null || fail "scale-1 client window at 1.5"
+	S2=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Scale2\",\"--size\",\"160x120\",\"--scale\",\"2\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title=Scale2 >/dev/null || fail "scale-2 client window at 1.5"
+	SF=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Frac\",\"--size\",\"160x120\",\"--fractional\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title=Frac >/dev/null || fail "fractional client window"
+	# Integer-only clients get ceil(1.5) = 2; the fractional client gets 180 (120ths).
+	for pid in "$S1" "$S2" "$SF"; do
+		for expect in 'output_mode 960 720' 'output_scale 2' 'surface_enter' 'preferred_buffer_scale 2'; do
+			wait_output "$pid" "$expect" || fail "client $pid did not receive at 1.5: $expect"
+		done
+	done
+	wait_output "$SF" 'fractional_scale 180' || fail "fractional client did not receive fractional_scale 180"
+	ctl move window_id=2 x=240 y=16 >/dev/null
+	ctl move window_id=3 x=128 y=200 >/dev/null
+	ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null || fail "wait_for_idle at scale 1.5"
+	state_is "win(1)['content'] == {'x': 20, 'y': 39, 'width': 160, 'height': 120} and win(2)['content'] == {'x': 244, 'y': 39, 'width': 160, 'height': 120} and win(3)['content'] == {'x': 132, 'y': 223, 'width': 160, 'height': 120}" \
+		|| fail "window geometry at scale 1.5 is not logical"
+	ctl --out "$WORK/frac$RUN.png" screenshot >/dev/null || fail "screenshot at scale 1.5"
+	if [[ $RUN == 1 ]]; then
+		# Fractional client 1:1 (sharp 1px checkerboard), scale-2 client reduced by area
+		# average (grey), scale-1 client magnified.
+		check_golden scale15_desktop
+		ctl screenshot | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['width'],r['height'],r['scale'])==(960,720,1.5) else 1)" || fail "full screenshot at scale 1.5"
+		ctl screenshot logical=true | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['width'],r['height'],r['scale'])==(640,480,1.0) else 1)" || fail "logical screenshot at scale 1.5"
+		# Clicks at logical points arrive at logical surface-local positions.
+		ctl mouse_click x=152 y=244 >/dev/null
+		wait_output "$SF" 'pointer_enter 20 21' || fail "fractional client: click position"
+		wait_output "$SF" 'button 272 released' || fail "fractional client: button"
+		ctl mouse_click x=399 y=158 >/dev/null
+		wait_output "$S2" 'pointer_enter 155 119' || fail "scale-2 client at 1.5: click position"
+		ctl mouse_click x=21 y=40 >/dev/null
+		wait_output "$S1" 'pointer_enter 1 1' || fail "scale-1 client at 1.5: click position"
+		# A nested session at 1.5: physical host buffer, a host viewport gives the logical size.
+		WAYLAND_DISPLAY=autode-0 "$AUTODE" run --size 320x240 --scale 1.5 --nested --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
+		NESTED_PID=$!
+		ctl wait_for_window title="Auto DE (autode-1, view only)" match=exact timeout_ms=5000 >/dev/null || fail "nested window at scale 1.5: $(cat "$WORK/nested.log")"
+		state_is "[w for w in d['windows'] if w['app_id'] == 'autode'][0]['content']['width'] == 320" || fail "nested window at 1.5 is not the logical size"
+		AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl quit >/dev/null
+		wait "$NESTED_PID" || fail "nested exit at scale 1.5"
+	fi
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status at scale 1.5"
+	SERVER_PID=
+done
+cmp -s "$WORK/frac1.png" "$WORK/frac2.png" || fail "two runs at scale 1.5 give different screenshots"
 
 # X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.
 x_hello() {

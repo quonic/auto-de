@@ -126,3 +126,20 @@ scale_helpers :: proc(t: ^testing.T) {
 	testing.expect_value(t, h, 5)
 	testing.expect_value(t, server.screen_rect(), render.Rect{0, 0, 1366, 768})
 }
+
+@(test)
+scale_parsing :: proc(t: ^testing.T) {
+	// 120ths, rounded to the nearest 1/120 (wp_fractional_scale_v1's unit).
+	cases := [?]struct {
+		text: string,
+		want: int,
+	}{{"1", 120}, {"2", 240}, {"4", 480}, {"1.25", 150}, {"1.5", 180}, {"1.75", 210}, {"1.5004", 180}, {"1.3333", 160}, {" 1.5 ", 180}}
+	for c in cases {
+		got, err := server.parse_scale(c.text)
+		testing.expectf(t, err == "" && got == c.want, "parse_scale(%q) = %d %q, want %d", c.text, got, err, c.want)
+	}
+	for bad in ([]string{"0.5", "4.01", "5", "abc", ""}) {
+		_, err := server.parse_scale(bad)
+		testing.expectf(t, err != "", "parse_scale(%q) must fail", bad)
+	}
+}

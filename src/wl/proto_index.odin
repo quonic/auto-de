@@ -38,6 +38,8 @@ all_interfaces := []^Interface{
 	&zwp_linux_dmabuf_feedback_v1_interface,
 	&wp_viewporter_interface,
 	&wp_viewport_interface,
+	&wp_fractional_scale_manager_v1_interface,
+	&wp_fractional_scale_v1_interface,
 	&wp_cursor_shape_manager_v1_interface,
 	&wp_cursor_shape_device_v1_interface,
 	&wp_single_pixel_buffer_manager_v1_interface,

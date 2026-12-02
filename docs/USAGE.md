@@ -30,7 +30,7 @@ display `autode-N`, and scripts connect to the control socket
 | Option | Meaning |
 |--------|---------|
 | `--size WxH` | Screen size. Default `1920x1080` (most apps fit), from 320x240 to 8192x8192. An app larger than the screen is not shrunk |
-| `--scale N` | Output scale, an integer from 1 to 4 (default 1). See [HiDPI](#hidpi-output-scale) |
+| `--scale N` | Output scale from 1 to 4, also fractional such as 1.25 or 1.5 (default 1). See [HiDPI](#hidpi-output-scale) |
 | `--clock HH:MM` | Freeze the taskbar clock, for deterministic screenshots |
 | `--config FILE` | INI file with the Start menu entries and session settings (see [below](#configuration-file)) |
 | `--isolate-home` | Launch every app with a fresh, empty `HOME` |
@@ -220,8 +220,22 @@ An app that ignores the scale is magnified (pixel-doubled), and so is the deskto
   `launch {env}` to test them.
 - `--nested` shows the session at its logical size, with a physical buffer (buffer scale 2).
 
-Fractional scales (1.25, 1.5, ...) are not supported yet: `--scale 1.5` fails with
-`fractional scale not supported yet`.
+**Fractional scales** (`--scale 1.25`, `1.5`, `1.75`; any value is rounded to the nearest
+1/120, and `get_state.output.scale` gives the value in use). At 1.5, a 640x480 session is
+960x720 physical. Apps get:
+
+- `wp_fractional_scale_v1.preferred_scale` 180 (in 120ths). An app that supports it (for
+  example recent GTK4 and Qt6) renders a buffer of the physical size (logical size × scale,
+  rounded half up) and sets a `wp_viewport` destination of its logical size; that buffer is
+  copied 1:1 (sharp). A buffer of any other size is resampled.
+- `wl_output.scale` and `preferred_buffer_scale` 2 (`ceil(scale)`). An app that supports only
+  integer scales (GTK3, older Qt) renders at 2 and is reduced with an area average (a little
+  soft, as on other compositors). An app that ignores the scale is magnified.
+- The desktop is the scale-1 desktop magnified: lines and glyph strokes are 1 or 2 physical
+  pixels wide, the same in every run.
+- `--nested` needs `wp_viewporter` on the host (the host window gets the logical size through
+  a viewport); without it the session fails with
+  `nested fractional scale needs wp_viewporter on the host`.
 
 ## X11 apps (Xwayland)
 

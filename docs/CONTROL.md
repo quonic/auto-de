@@ -66,7 +66,8 @@ recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
 ```
 
 A downscaled screenshot is nearest-neighbour at output scale 1 and an area average (integer
-math, the same bytes every run) at a larger output scale.
+math, the same bytes every run) at a larger output scale. The output scale can be fractional
+(`--scale 1.5`: `get_state.output.scale` is 1.5, a 640x480 session is 960x720 physical).
 
 `xwayland.state` is `off`, `listening` (Xwayland starts on the first X client), `starting`,
 `ready`, or `failed`. See [USAGE.md](USAGE.md#x11-apps-xwayland).
