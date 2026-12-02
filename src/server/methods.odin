@@ -162,7 +162,7 @@ ensure_rendered :: proc() {
 
 method_screenshot :: proc(req: ^Request) {
 	ensure_rendered()
-	area := render.image_rect(&srv.fb)
+	area := screen_rect() // logical
 	if id, ok := param_int(req, "window_id"); ok {
 		w := find_window(u32(id))
 		if w == nil || !w.mapped {
@@ -181,15 +181,16 @@ method_screenshot :: proc(req: ^Request) {
 		}
 		area = {get(region, "x"), get(region, "y"), get(region, "width"), get(region, "height")}
 	}
-	area = render.rect_intersect(area, render.image_rect(&srv.fb))
-	if render.rect_empty(area) {
+	area = render.rect_intersect(area, screen_rect())
+	pa := capture_rect(area)
+	if render.rect_empty(pa) {
 		reply_error(req, "screenshot area is empty")
 		return
 	}
 
-	img := render.crop(&srv.fb, area, context.temp_allocator)
+	img := render.crop(&srv.fb, pa, context.temp_allocator)
 	if inc, _ := param_bool(req, "include_cursor"); inc {
-		draw_cursor(&img, int(seat.px) - area.x, int(seat.py) - area.y)
+		draw_cursor(capture_canvas(&img, pa), int(seat.px), int(seat.py))
 	}
 	scale, has_scale := param_f64(req, "scale")
 	if has_scale && scale > 0 && scale < 1 {
@@ -398,20 +399,20 @@ element_infos :: proc() -> []Element_Info {
 	return out
 }
 
-// Draw the cursor (client image or default arrow) into an image.
-draw_cursor :: proc(img: ^render.Image, x, y: int) {
+// Draw the cursor (client image or default arrow) at logical (x, y) of a canvas.
+draw_cursor :: proc(cv: render.Canvas, x, y: int) {
 	if seat.cursor_hidden {
 		return
 	}
 	if s := seat.cursor_surface; s != nil && s.has_content {
-		draw_surface(img, s, x - seat.cursor_hot_x, y - seat.cursor_hot_y, render.image_rect(img))
+		draw_surface(cv, s, x - seat.cursor_hot_x, y - seat.cursor_hot_y)
 		return
 	}
 	CURSOR_SHAPE_TEXT :: 9
 	CURSOR_SHAPE_VERTICAL_TEXT :: 10
 	if seat.cursor_shape == CURSOR_SHAPE_TEXT || seat.cursor_shape == CURSOR_SHAPE_VERTICAL_TEXT {
-		render.draw_ibeam_cursor(img, x, y)
+		render.draw_ibeam_cursor(cv, x, y)
 		return
 	}
-	render.draw_arrow_cursor(img, x, y)
+	render.draw_arrow_cursor(cv, x, y)
 }

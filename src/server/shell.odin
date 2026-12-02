@@ -320,98 +320,89 @@ text_y :: proc(r: render.Rect) -> int {
 	return r.y + (r.h - FONT.height) / 2
 }
 
-shell_draw_frame :: proc(w: ^Window) {
-	fb := &srv.fb
-	full := render.image_rect(fb)
+shell_draw_frame :: proc(cv: render.Canvas, w: ^Window) {
 	f := window_frame_rect(w)
-	render.fill_rect(fb, f, render.C_FACE)
-	render.draw_bevel(fb, f, .Raised)
+	render.fill_rect(cv, f, render.C_FACE)
+	render.draw_bevel(cv, f, .Raised)
 
 	t := title_bar_rect(w)
 	if w.activated {
-		render.fill_gradient_h(fb, t, render.C_NAVY, render.C_TITLE_END)
+		render.fill_gradient_h(cv, t, render.C_NAVY, render.C_TITLE_END)
 	} else {
-		render.fill_gradient_h(fb, t, render.C_INACTIVE, render.C_INACTIVE_END)
+		render.fill_gradient_h(cv, t, render.C_INACTIVE, render.C_INACTIVE_END)
 	}
 	close, maxi, mini := caption_rects(w)
 	title := w.title != "" ? w.title : "(untitled)"
 	text_color := w.activated ? render.C_WHITE : render.C_INACTIVE_TEXT
 	text_clip := render.Rect{t.x, t.y, mini.x - 4 - t.x, t.h}
-	render.draw_text(fb, FONT_BOLD, t.x + 4, text_y(t), render.fit_text(FONT_BOLD, title, text_clip.w - 4), text_color, text_clip)
+	render.draw_text(cv, FONT_BOLD, t.x + 4, text_y(t), render.fit_text(FONT_BOLD, title, text_clip.w - 4), text_color, text_clip)
 
 	pressed :: proc(id: string) -> bool {
 		return shell.grab == .Press && shell.pressed_id == id && shell.hover_id == id
 	}
-	render.draw_caption_button(fb, mini, .Minimize, pressed(fmt.tprintf("window.%d.minimize", w.id)))
-	render.draw_caption_button(fb, maxi, w.maximized ? .Restore : .Maximize, pressed(fmt.tprintf("window.%d.maximize", w.id)))
-	render.draw_caption_button(fb, close, .Close, pressed(fmt.tprintf("window.%d.close", w.id)))
-	_ = full
+	render.draw_caption_button(cv, mini, .Minimize, pressed(fmt.tprintf("window.%d.minimize", w.id)))
+	render.draw_caption_button(cv, maxi, w.maximized ? .Restore : .Maximize, pressed(fmt.tprintf("window.%d.maximize", w.id)))
+	render.draw_caption_button(cv, close, .Close, pressed(fmt.tprintf("window.%d.close", w.id)))
 }
 
-shell_draw_taskbar :: proc() {
-	fb := &srv.fb
+shell_draw_taskbar :: proc(cv: render.Canvas) {
 	tb := taskbar_rect()
-	render.fill_rect(fb, tb, render.C_FACE)
-	render.fill_rect(fb, {tb.x, tb.y, tb.w, 1}, render.C_LIGHT)
-	render.fill_rect(fb, {tb.x, tb.y + 1, tb.w, 1}, render.C_WHITE)
+	render.fill_rect(cv, tb, render.C_FACE)
+	render.fill_rect(cv, {tb.x, tb.y, tb.w, 1}, render.C_LIGHT)
+	render.fill_rect(cv, {tb.x, tb.y + 1, tb.w, 1}, render.C_WHITE)
 
 	for &e in shell.elements {
 		#partial switch e.kind {
 		case .Start_Button:
 			down := shell.start_open || (e.pressed && e.hovered)
-			render.fill_rect(fb, e.rect, render.C_FACE)
-			render.draw_bevel(fb, e.rect, down ? .Sunken : .Raised)
+			render.fill_rect(cv, e.rect, render.C_FACE)
+			render.draw_bevel(cv, e.rect, down ? .Sunken : .Raised)
 			off := down ? 1 : 0
 			// Logo: four colored squares (original artwork).
 			lx := e.rect.x + 5 + off
 			ly := e.rect.y + (e.rect.h - 10) / 2 + off
-			render.fill_rect(fb, {lx, ly, 4, 4}, 0xffd03020)
-			render.fill_rect(fb, {lx + 5, ly, 4, 4}, 0xff30a030)
-			render.fill_rect(fb, {lx, ly + 5, 4, 4}, 0xff2050d0)
-			render.fill_rect(fb, {lx + 5, ly + 5, 4, 4}, 0xffe0b000)
-			render.draw_text(fb, FONT_BOLD, lx + 13, text_y(e.rect) + off, "Start", render.C_BLACK, e.rect)
+			render.fill_rect(cv, {lx, ly, 4, 4}, 0xffd03020)
+			render.fill_rect(cv, {lx + 5, ly, 4, 4}, 0xff30a030)
+			render.fill_rect(cv, {lx, ly + 5, 4, 4}, 0xff2050d0)
+			render.fill_rect(cv, {lx + 5, ly + 5, 4, 4}, 0xffe0b000)
+			render.draw_text(cv, FONT_BOLD, lx + 13, text_y(e.rect) + off, "Start", render.C_BLACK, e.rect)
 		case .Taskbar_Button:
 			w := find_window(e.window_id)
 			active := w != nil && w.activated && !w.minimized
 			down := active || (e.pressed && e.hovered)
 			if active {
 				// Checkered "pressed" look of the active task.
-				render.fill_rect(fb, e.rect, render.C_WHITE)
-				for yy in e.rect.y ..< e.rect.y + e.rect.h {
-					for xx := e.rect.x + (yy & 1); xx < e.rect.x + e.rect.w; xx += 2 {
-						fb.pixels[yy * fb.width + xx] = render.C_FACE
-					}
-				}
+				render.fill_rect(cv, e.rect, render.C_WHITE)
+				render.draw_checker(cv, e.rect, render.C_FACE)
 			} else {
-				render.fill_rect(fb, e.rect, render.C_FACE)
+				render.fill_rect(cv, e.rect, render.C_FACE)
 			}
-			render.draw_bevel(fb, e.rect, down ? .Sunken : .Raised)
+			render.draw_bevel(cv, e.rect, down ? .Sunken : .Raised)
 			inner := render.Rect{e.rect.x + 4, e.rect.y, e.rect.w - 8, e.rect.h}
 			label := render.fit_text(active ? FONT_BOLD : FONT, e.label, inner.w)
-			render.draw_text(fb, active ? FONT_BOLD : FONT, inner.x + (down ? 1 : 0), text_y(e.rect) + (down ? 1 : 0), label, render.C_BLACK, inner)
+			render.draw_text(cv, active ? FONT_BOLD : FONT, inner.x + (down ? 1 : 0), text_y(e.rect) + (down ? 1 : 0), label, render.C_BLACK, inner)
 		case .Clock:
-			render.draw_bevel(fb, e.rect, .Sunken_Thin)
+			render.draw_bevel(cv, e.rect, .Sunken_Thin)
 			tw := render.text_width(FONT, e.label)
-			render.draw_text(fb, FONT, e.rect.x + (e.rect.w - tw) / 2, text_y(e.rect), e.label, render.C_BLACK, e.rect)
+			render.draw_text(cv, FONT, e.rect.x + (e.rect.w - tw) / 2, text_y(e.rect), e.label, render.C_BLACK, e.rect)
 		}
 	}
 }
 
-shell_draw_start_menu :: proc() {
+shell_draw_start_menu :: proc(cv: render.Canvas) {
 	if !shell.start_open {
 		return
 	}
-	fb := &srv.fb
 	m := start_menu_rect()
-	render.fill_rect(fb, m, render.C_FACE)
-	render.draw_bevel(fb, m, .Raised)
+	render.fill_rect(cv, m, render.C_FACE)
+	render.draw_bevel(cv, m, .Raised)
 	banner := render.Rect{m.x + 3, m.y + 3, MENU_BANNER_W, m.h - 6}
-	render.fill_gradient_v(fb, banner, render.C_SHADOW, render.C_NAVY)
+	render.fill_gradient_v(cv, banner, render.C_SHADOW, render.C_NAVY)
 	// Vertical banner text, one letter per row, bottom-aligned.
 	label := MENU_BANNER_TEXT
 	ly := banner.y + banner.h - 4 - len(label) * (FONT_BOLD.height - 1)
 	for i in 0 ..< len(label) {
-		render.draw_text(fb, FONT_BOLD, banner.x + (banner.w - FONT_BOLD.cell_w) / 2, ly + i * (FONT_BOLD.height - 1),
+		render.draw_text(cv, FONT_BOLD, banner.x + (banner.w - FONT_BOLD.cell_w) / 2, ly + i * (FONT_BOLD.height - 1),
 			label[i:i + 1], render.C_WHITE, banner)
 	}
 	for &e in shell.elements {
@@ -420,10 +411,10 @@ shell_draw_start_menu :: proc() {
 		}
 		hot := e.hovered && e.enabled
 		if hot {
-			render.fill_rect(fb, e.rect, render.C_NAVY)
+			render.fill_rect(cv, e.rect, render.C_NAVY)
 		}
 		color := !e.enabled ? render.C_SHADOW : (hot ? render.C_WHITE : render.C_BLACK)
-		render.draw_text(fb, FONT, e.rect.x + 8, text_y(e.rect), render.fit_text(FONT, e.label, e.rect.w - 12), color, e.rect)
+		render.draw_text(cv, FONT, e.rect.x + 8, text_y(e.rect), render.fit_text(FONT, e.label, e.rect.w - 12), color, e.rect)
 	}
 }
 

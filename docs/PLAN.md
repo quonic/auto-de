@@ -528,20 +528,56 @@ and can also be done in parallel.
 
 #### 10.1 Scale model and render canvas (refactor)
 
-- [ ] `srv.scale120` (always 120 in this package), `srv.phys_w`/`srv.phys_h`, and the
+- [x] `srv.scale120` (always 120 in this package), `srv.phys_w`/`srv.phys_h`, and the
       helpers `phys(v)`, `phys_rect(r)` (edge mapping) and `phys_size(w, h)`. Unit tests: rects
       tile with no gaps at 1.25/1.5/1.75/2, and rounding is half up.
-- [ ] `render.Canvas` (`Image` + `scale120`). The shell primitives (`fill_rect`, `stroke_rect`,
+- [x] `render.Canvas` (`Image` + `scale120`). The shell primitives (`fill_rect`, `stroke_rect`,
       `draw_bevel`, gradients, `draw_pattern`, `draw_text`, caption buttons, cursors) take a
       canvas and logical coordinates. The fast path at 120 is the code of today.
-- [ ] The framebuffer is `phys_w` x `phys_h`. `render_frame` places surfaces at `phys(x)`.
+- [x] The framebuffer is `phys_w` x `phys_h`. `render_frame` places surfaces at `phys(x)`.
       `draw_surface` chooses the destination size with `phys_size`.
-- [ ] Screenshot, recorder and `wait_for_change` convert logical areas (window frame,
+- [x] Screenshot, recorder and `wait_for_change` convert logical areas (window frame,
       `region`) to physical areas with `phys_rect` in one helper.
-- [ ] The nested backend uses the physical size for its buffers (equal to the logical size here).
+- [x] The nested backend uses the physical size for its buffers (equal to the logical size here).
 
 Done when: no behavior change, all goldens are identical, and no code outside the render pass,
 the capture paths and `nested.odin` reads `srv.fb` size or uses physical pixels.
+
+Notes on what was built:
+
+- The integer math is in `src/render/canvas.odin` (`to_phys(v, scale120)`,
+  `to_phys_rect(r, scale120)`), so the canvas and the server share one implementation. The
+  server helpers `phys`, `phys_rect`, `phys_size`, `set_scale120`, `screen_rect`,
+  `screen_canvas`, `capture_rect` and `capture_canvas` are in `src/server/scale.odin` and use
+  `srv.scale120`. `phys` uses floor division, so negative coordinates (windows partly off
+  screen) also round half up and the mapping stays monotonic.
+- `render.Canvas` has a physical origin (`ox`, `oy`) as well. A screenshot or a recording
+  frame is a crop of the framebuffer; the cursor is drawn into it at its logical screen
+  position through a canvas whose origin is the crop position (`capture_canvas`).
+- `fill_rect` and `stroke_rect` are overload groups: a canvas with logical coordinates, or an
+  `Image` with physical pixels (`image_fill_rect`, `image_stroke_rect`; used by `render_frame`
+  for the desktop background and by tests).
+- New primitive `draw_checker` for the active taskbar button, which wrote framebuffer pixels
+  directly. Its pattern is the same as before (relative to the rect's x).
+- `draw_surface` and `draw_surface_tree` take a canvas and a logical position; the clip
+  parameter is gone (it was always the whole image).
+- The canvas fast path at 120 is in `canvas_rect` (a translation), `draw_text` and
+  `draw_checker`. The other primitives are built on `fill_rect` and need no fast path of their
+  own. The general path maps every logical pixel through its edges; unit tests at 1.25, 1.5,
+  1.75 and 2 compare every primitive with an edge-mapped magnification of the scale-1 image.
+- `capture_rect(area, clip = true)`: a recording of a window is not clipped (it can move, the
+  parts outside the screen are black). The recorder keeps the physical area. The
+  `record_start` reply has the logical `x`, `y` and the physical frame `width`, `height` (the
+  video size); these are the same at scale 1. 10.2 can revisit this.
+- Waits keep logical regions and convert them when they hash (10.5 needs this).
+- Not changed: `wl_output` (geometry, mode) still uses the logical size; that is 10.2.
+- Verification: the Odin nightly `dev-2026-12` writes a different zlib header byte (FLEVEL) in
+  `core:image/png`, so every committed golden PNG differs from new output by that one byte
+  (the pixels are equal). Goldens were not updated in this package. Output of this package was
+  compared byte for byte with output of the base commit built by the same compiler: all
+  goldens, plus screenshots with the cursor, `region` and `window_id` screenshots, a
+  downscaled screenshot, the first frame of window and region recordings, and a view-only
+  nested session with its cursor.
 
 #### 10.2 Integer scale
 

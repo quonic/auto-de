@@ -102,8 +102,10 @@ nested_init :: proc(interactive: bool) -> bool {
 }
 
 nested_create_buffers :: proc() -> bool {
-	stride := srv.width * 4
-	one := stride * srv.height
+	// The host buffers are physical (equal to the logical size at scale 1); the host
+	// window keeps the logical size.
+	stride := srv.phys_w * 4
+	one := stride * srv.phys_h
 	fd, err := linux.memfd_create("autode-nested", {.CLOEXEC})
 	if err != .NONE {
 		return false
@@ -117,11 +119,11 @@ nested_create_buffers :: proc() -> bool {
 	pool := wl.wl_shm_create_pool(nested.shm, fd, i32(one * 2))
 	for i in 0 ..< 2 {
 		b := &nested.buffers[i]
-		b.obj = wl.wl_shm_pool_create_buffer(pool, i32(i * one), i32(srv.width), i32(srv.height), i32(stride),
+		b.obj = wl.wl_shm_pool_create_buffer(pool, i32(i * one), i32(srv.phys_w), i32(srv.phys_h), i32(stride),
 			u32(wl.Wl_Shm_Format.xrgb8888))
 		b.obj.data = b
 		b.obj.handlers = &nested_buffer_events
-		b.data = ([^]u32)(ptr)[i * srv.width * srv.height:][:srv.width * srv.height]
+		b.data = ([^]u32)(ptr)[i * srv.phys_w * srv.phys_h:][:srv.phys_w * srv.phys_h]
 	}
 	wl.wl_shm_pool_destroy(pool)
 	return true
@@ -158,12 +160,12 @@ nested_present :: proc() {
 	copy(b.data, srv.fb.pixels)
 	if !nested.interactive {
 		// The host cursor is elsewhere; show where automation's pointer is.
-		img := render.Image{width = srv.width, height = srv.height, pixels = b.data}
-		draw_cursor(&img, int(seat.px), int(seat.py))
+		img := render.Image{width = srv.phys_w, height = srv.phys_h, pixels = b.data}
+		draw_cursor(render.canvas_make(&img, srv.scale120), int(seat.px), int(seat.py))
 	}
 	b.busy = true
 	wl.wl_surface_attach(nested.surface, b.obj, 0, 0)
-	wl.wl_surface_damage_buffer(nested.surface, 0, 0, i32(srv.width), i32(srv.height))
+	wl.wl_surface_damage_buffer(nested.surface, 0, 0, i32(srv.phys_w), i32(srv.phys_h))
 	cb := wl.wl_surface_frame(nested.surface)
 	cb.handlers = &nested_frame_events
 	wl.wl_surface_commit(nested.surface)

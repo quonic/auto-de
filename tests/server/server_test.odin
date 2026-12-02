@@ -100,3 +100,29 @@ blink_classification :: proc(t: ^testing.T) {
 	server.classify_change(&s, {changed = big, before = B, after = A})
 	testing.expect(t, server.srv.last_activity_ns != 0)
 }
+
+@(test)
+scale_helpers :: proc(t: ^testing.T) {
+	srv := &server.srv
+	saved_w, saved_h, saved_s := srv.width, srv.height, srv.scale120
+	defer {
+		srv.width, srv.height = saved_w, saved_h
+		server.set_scale120(saved_s)
+	}
+	srv.width, srv.height = 1366, 768
+	server.set_scale120(120)
+	testing.expect_value(t, srv.phys_w, 1366)
+	testing.expect_value(t, srv.phys_h, 768)
+	testing.expect_value(t, server.phys_rect({3, 4, 5, 6}), render.Rect{3, 4, 5, 6})
+
+	server.set_scale120(180) // 1.5
+	testing.expect_value(t, srv.phys_w, 2049)
+	testing.expect_value(t, srv.phys_h, 1152)
+	testing.expect_value(t, server.phys(1), 2)
+	// Edges: [phys(1), phys(4)) = [2, 6); the size alone would be phys(3) = 5.
+	testing.expect_value(t, server.phys_rect({1, 1, 3, 3}), render.Rect{2, 2, 4, 4})
+	w, h := server.phys_size(3, 3)
+	testing.expect_value(t, w, 5)
+	testing.expect_value(t, h, 5)
+	testing.expect_value(t, server.screen_rect(), render.Rect{0, 0, 1366, 768})
+}

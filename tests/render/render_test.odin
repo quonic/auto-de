@@ -48,3 +48,191 @@ text_measure_and_fit :: proc(t: ^testing.T) {
 	testing.expect_value(t, fitted, "A very ...")
 	testing.expect_value(t, render.fit_text(f, "short", 100), "short")
 }
+
+// ---------------------------------------------------------------------------
+// Scale model and canvas (HiDPI)
+// ---------------------------------------------------------------------------
+
+SCALES := []int{150, 180, 210, 240} // 1.25, 1.5, 1.75, 2
+
+@(test)
+phys_rounds_half_up :: proc(t: ^testing.T) {
+	Case :: struct { v, s, want: int }
+	cases := []Case {
+		{0, 120, 0}, {7, 120, 7}, {-7, 120, -7},
+		{1, 180, 2},   // 1.5 -> 2
+		{3, 180, 5},   // 4.5 -> 5
+		{2, 180, 3},
+		{2, 150, 3},   // 2.5 -> 3
+		{1, 150, 1},   // 1.25 -> 1
+		{3, 150, 4},   // 3.75 -> 4
+		{1, 210, 2},   // 1.75 -> 2
+		{2, 210, 4},   // 3.5 -> 4
+		{5, 240, 10},
+		{-1, 180, -1}, // -1.5 -> -1 (half up, not away from zero)
+		{-3, 180, -4}, // -4.5 -> -4
+		{-1, 210, -2}, // -1.75 -> -2
+		{-2, 150, -2}, // -2.5 -> -2
+	}
+	for c in cases {
+		testing.expectf(t, render.to_phys(c.v, c.s) == c.want, "to_phys(%d, %d) = %d, want %d",
+			c.v, c.s, render.to_phys(c.v, c.s), c.want)
+	}
+}
+
+@(test)
+phys_rects_tile :: proc(t: ^testing.T) {
+	widths := []int{1, 2, 3, 1, 5, 7, 1, 1, 4, 24, 13}
+	for s in SCALES {
+		for start in -9 ..= 9 {
+			x := start
+			prev := render.to_phys_rect({x, x, 0, 0}, s)
+			for w in widths {
+				r := render.to_phys_rect({x, x, w, w}, s)
+				// No gap, no overlap, in both directions; every logical pixel is visible.
+				testing.expectf(t, r.x == prev.x + prev.w && r.y == prev.y + prev.h,
+					"scale %d: rect at %d does not continue the previous one", s, x)
+				testing.expect(t, r.w >= w && r.h >= w)
+				prev = r
+				x += w
+			}
+			// The tiles add up to the mapped union.
+			total := render.to_phys_rect({start, start, x - start, x - start}, s)
+			testing.expect_value(t, prev.x + prev.w, total.x + total.w)
+		}
+		// The cascade positions (32 + n * 24) map to whole physical pixels.
+		for n in 0 ..< 20 {
+			v := 32 + n * 24
+			testing.expectf(t, render.to_phys(v, s) * 120 == v * s, "cascade %d at scale %d is not whole", v, s)
+		}
+	}
+}
+
+// Every shell primitive, in logical coordinates.
+@(private = "file")
+draw_scene :: proc(cv: render.Canvas) {
+	render.fill_rect(cv, {0, 0, 64, 48}, render.C_DESKTOP)
+	render.fill_rect(cv, {2, 2, 40, 30}, render.C_FACE)
+	render.draw_bevel(cv, {2, 2, 40, 30}, .Raised)
+	render.draw_bevel(cv, {44, 2, 18, 10}, .Sunken)
+	render.draw_bevel(cv, {44, 14, 18, 6}, .Raised_Thin)
+	render.draw_bevel(cv, {44, 22, 18, 6}, .Sunken_Thin)
+	render.stroke_rect(cv, {44, 30, 18, 6}, 0xff112233)
+	render.fill_gradient_h(cv, {5, 5, 30, 6}, render.C_NAVY, render.C_TITLE_END)
+	render.fill_gradient_v(cv, {36, 5, 4, 20}, render.C_SHADOW, render.C_NAVY)
+	render.draw_caption_button(cv, {5, 13, 16, 14}, .Close, false)
+	render.draw_caption_button(cv, {21, 13, 16, 14}, .Restore, true)
+	render.fill_rect(cv, {3, 36, 21, 9}, render.C_WHITE)
+	render.draw_checker(cv, {3, 36, 21, 9}, render.C_FACE)
+	// Clipped on the left, right and bottom.
+	render.draw_text(cv, &render.FONT_BOLD, 22, 33, "Ab?", render.C_BLACK, {24, 34, 20, 10})
+	render.draw_arrow_cursor(cv, 50, 36)
+	render.draw_ibeam_cursor(cv, 58, 41)
+	// Partly outside the image: clipped, not a crash.
+	render.draw_bevel(cv, {-3, 44, 10, 10}, .Raised)
+	render.draw_checker(cv, {60, -1, 8, 4}, render.C_BLACK)
+}
+
+// Reference magnification: every logical pixel of src fills [phys(x), phys(x + 1)).
+@(private = "file")
+magnify :: proc(src: ^render.Image, s: int) -> render.Image {
+	out := render.image_make(render.to_phys(src.width, s), render.to_phys(src.height, s))
+	for y in 0 ..< src.height {
+		for x in 0 ..< src.width {
+			render.fill_rect(&out, render.to_phys_rect({x, y, 1, 1}, s), src.pixels[y * src.width + x])
+		}
+	}
+	return out
+}
+
+@(private = "file")
+expect_same :: proc(t: ^testing.T, got, want: ^render.Image, what: string) {
+	testing.expectf(t, got.width == want.width && got.height == want.height, "%s: size %dx%d, want %dx%d",
+		what, got.width, got.height, want.width, want.height)
+	if got.width != want.width || got.height != want.height {
+		return
+	}
+	for p, i in got.pixels {
+		if p != want.pixels[i] {
+			testing.expectf(t, false, "%s: pixel (%d, %d) = %08x, want %08x", what, i % got.width, i / got.width,
+				p, want.pixels[i])
+			return
+		}
+	}
+}
+
+@(test)
+canvas_at_scale_1_is_image_space :: proc(t: ^testing.T) {
+	a := render.image_make(64, 48)
+	defer render.image_destroy(&a)
+	draw_scene(render.canvas_make(&a, 120))
+	// Spot checks against the code before the canvas: the 1px bevel and the checker.
+	testing.expect_value(t, a.pixels[2 * 64 + 2], render.C_LIGHT)        // raised: outer top-left
+	testing.expect_value(t, a.pixels[3 * 64 + 3], render.C_WHITE)        // raised: inner top-left
+	testing.expect_value(t, a.pixels[31 * 64 + 41], render.C_BLACK)      // raised: outer bottom-right
+	testing.expect_value(t, a.pixels[36 * 64 + 3], render.C_FACE)        // checker starts at r.x on even rows
+	testing.expect_value(t, a.pixels[36 * 64 + 4], render.C_WHITE)
+	testing.expect_value(t, a.pixels[37 * 64 + 3], render.C_WHITE)       // and at r.x + 1 on odd rows
+	testing.expect_value(t, a.pixels[37 * 64 + 4], render.C_FACE)
+}
+
+@(test)
+canvas_magnifies_through_edges :: proc(t: ^testing.T) {
+	base := render.image_make(64, 48)
+	defer render.image_destroy(&base)
+	draw_scene(render.canvas_make(&base, 120))
+	for s in SCALES {
+		want := magnify(&base, s)
+		defer render.image_destroy(&want)
+		got := render.image_make(render.to_phys(64, s), render.to_phys(48, s))
+		defer render.image_destroy(&got)
+		draw_scene(render.canvas_make(&got, s))
+		expect_same(t, &got, &want, "scene")
+	}
+}
+
+@(test)
+canvas_expected_pixels :: proc(t: ^testing.T) {
+	// Scale 2: every logical pixel is a 2x2 block.
+	img := render.image_make(8, 8)
+	defer render.image_destroy(&img)
+	cv := render.canvas_make(&img, 240)
+	render.fill_rect(cv, {1, 1, 2, 1}, 0xffff0000)
+	for y in 0 ..< 8 {
+		for x in 0 ..< 8 {
+			want := u32(0)
+			if x >= 2 && x < 6 && y >= 2 && y < 4 {
+				want = 0xffff0000
+			}
+			testing.expectf(t, img.pixels[y * 8 + x] == want, "240: (%d, %d) = %08x", x, y, img.pixels[y * 8 + x])
+		}
+	}
+	// Scale 1.5: logical columns 0, 1, 2 are physical [0, 2), [2, 3), [3, 5).
+	row := render.image_make(5, 1)
+	defer render.image_destroy(&row)
+	render.draw_pattern(render.canvas_make(&row, 180), 0, 0, {"#.#"}, 0xff0000ff)
+	B :: u32(0xff0000ff)
+	testing.expect_value(t, row.pixels[0], B)
+	testing.expect_value(t, row.pixels[1], B)
+	testing.expect_value(t, row.pixels[2], 0)
+	testing.expect_value(t, row.pixels[3], B)
+	testing.expect_value(t, row.pixels[4], B)
+}
+
+// A canvas with an origin (a crop of the screen) draws the same pixels as the full
+// canvas does in that area: the cursor in a screenshot sits where it is on screen.
+@(test)
+canvas_origin_matches_crop :: proc(t: ^testing.T) {
+	for s in ([]int{120, 180, 240}) {
+		full := render.image_make(render.to_phys(64, s), render.to_phys(48, s))
+		defer render.image_destroy(&full)
+		draw_scene(render.canvas_make(&full, s))
+		area := render.Rect{render.to_phys(5, s) - 1, render.to_phys(17, s) + 1, render.to_phys(50, s), render.to_phys(30, s)}
+		want := render.crop(&full, area)
+		defer render.image_destroy(&want)
+		got := render.image_make(area.w, area.h)
+		defer render.image_destroy(&got)
+		draw_scene(render.canvas_make(&got, s, area.x, area.y))
+		expect_same(t, &got, &want, "crop")
+	}
+}
