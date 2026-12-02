@@ -257,6 +257,28 @@ because every pixel changes. A `--nested` window keeps its logical size. `set_sc
 while a recording runs (`cannot change scale while recording`) and in X native mode
 (`cannot change scale in X native mode`, see below).
 
+**Testing an app at HiDPI.**
+
+1. Start the session at the scale to test, with the logical `--size` of your scale-1 tests:
+   `autode run --size 960x540 --scale 1.5`. Coordinates and element ids stay the same, so the
+   scale-1 script runs unchanged.
+2. Check that the app takes the scale: launch it once with `"env": {"WAYLAND_DEBUG": "1"}`
+   and read `app_output pid=N stream=stderr`. Look for `preferred_scale` (fractional),
+   `set_buffer_scale` (integer), the buffer size (`create_buffer`, `create_immed`) and
+   `wp_viewport.set_destination`. A buffer of the physical size (logical size × scale, rounded
+   half up) is copied 1:1 and is sharp. `WAYLAND_DEBUG` makes the app slow; leave it out for
+   the real test.
+3. Look at the full physical screenshot (`autode ctl --out shot.png screenshot window_id=N`):
+   blurry, pixelated or wrongly sized text shows there. A logical (downscaled) screenshot, the
+   MCP default, hides it.
+4. Click known elements by their logical position and check the effect (a selected row, an
+   opened menu at the right place). Wrong click positions are a typical HiDPI bug.
+5. Optionally `set_scale` to another value, `wait_for_idle`, and check that the app drew again
+   at the new scale.
+
+Screenshots at any scale are byte-identical between runs, so golden-image tests work as at
+scale 1. [COMPATIBILITY.md](COMPATIBILITY.md#hidpi) lists what real apps do at 2 and 1.5.
+
 ### X11 apps at a scale above 1
 
 X11 has no output scale. autode has two modes for X apps, chosen when the session starts

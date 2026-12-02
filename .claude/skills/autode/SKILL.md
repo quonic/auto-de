@@ -44,6 +44,7 @@ cat "$XDG_RUNTIME_DIR/out"   # AUTODE_READY display=autode-0 control=/tmp/ade.XX
 - Options: `--isolate-home` gives every app a fresh empty `HOME`. `--config file.ini` sets Start
   menu entries. `--nested` shows the session in a window on the user's desktop. `--xwayland`
   lets X11 apps run (see section 6). The default screen is 1920x1080; `--size WxH` changes it.
+  `--scale N` runs a HiDPI screen (see section 7).
 - When you are done, run `autode ctl quit`. Always stop a session that you started.
 
 ## 2. The core loop
@@ -63,7 +64,8 @@ Never act without a wait after a launch, a click or typing. Apps redraw asynchro
 
 ## 3. Targeting
 
-- Coordinates are **full-screen pixels**, origin at the top left.
+- Coordinates are **full-screen logical pixels**, origin at the top left. They are the same
+  at every output scale.
 - Prefer `target=<element id>` to coordinates. Element ids from `get_state.elements`:
   `taskbar.start`, `taskbar.clock`, `taskbar.window.<id>`, `startmenu.item.<n>`,
   `window.<id>.titlebar|minimize|maximize|close|frame`, `desktop`.
@@ -114,11 +116,37 @@ timeout, take a screenshot to find out why before you try again.
   can; `launch` with `"x11":true` forces X11. X windows are listed with `"backend":"x11"`,
   `app_id` is the `WM_CLASS` class (`XTerm`), and they are driven like Wayland windows. The
   clipboard is shared (CLIPBOARD only, not PRIMARY).
+- A GTK 4 app exits at once (`app_output` shows `Lost connection to Wayland compositor`, the
+  session log `dmabuf import failed: mmap failed: EPERM`): launch it with `env={"GSK_RENDERER":"ngl"}` (its Vulkan renderer makes buffers the CPU
+  cannot read).
 - The app shows the user's own profile or data: use `isolate_home=true`.
 - Drag-and-drop between apps, touch, tablets and multiple monitors are not supported. See
   `docs/COMPATIBILITY.md` for app-specific notes.
 
-## 7. Recording
+## 7. Testing at HiDPI
+
+- Start the session with `--scale 2`, or a fractional `--scale 1.5` (MCP: `autode mcp
+  --scale 1.5`). Keep the `--size` of the scale-1 test: it is the logical size.
+  `get_state.output` shows `scale`, `physical_width` and `physical_height`.
+- **Coordinates stay logical**: `get_state`, element ids, click `x`/`y`, `region`, `move` and
+  `resize` have the values they have at scale 1. Never multiply by the scale.
+- **Screenshots**: `ctl screenshot` gives the physical image (reply `scale` = output scale);
+  `logical=true` reduces it to the logical size. The MCP `screenshot` tool gives the logical
+  size by default; `scale: 1` gives the physical image. Always map with
+  `screen_x = x + image_x / scale`. Judge sharpness only on a physical image (crop it with
+  `window_id` or `region`): a logical image hides blur.
+- **Does the app take the scale?** Launch it with `env={"WAYLAND_DEBUG":"1"}` and read
+  `app_output pid=N stream=stderr`: `preferred_scale` / `set_buffer_scale` and a buffer of
+  logical size × scale mean it renders sharp. Expected, not bugs: GTK 3 at 1.5 renders at 2 and
+  is reduced (a little soft); apps that ignore the scale are pixel-doubled, like the desktop.
+- **`set_scale scale=1.5`** changes the scale while apps run (not during a recording, not with
+  `--xwayland-native`). Then `wait_for_idle` and look again: the app should draw at the new
+  scale; window geometry does not change.
+- **X11 apps** are magnified (pixelated) unless the session runs with `--xwayland-native`;
+  then apps that read `Xft.dpi` (Qt, Xft fonts) are sharp and others are small. GTK 3 on X11
+  at scale 2 needs `env={"GDK_SCALE":"2","GDK_DPI_SCALE":"0.5"}` for full-size widgets.
+
+## 8. Recording
 
 ```sh
 autode ctl record_start path=/tmp/run.mp4 fps=30   # .mp4/.mkv/.webm need ffmpeg; .y4m needs no tools
@@ -127,7 +155,7 @@ autode ctl record_stop                              # -> {path, frames, dropped,
 
 `window_id=` or `region=` limits the recording. `include_cursor=true` draws the pointer.
 
-## 8. Report what you verified
+## 9. Report what you verified
 
 State what you checked and how: for example, "the screenshot shows 'hello' in the editor" or
 "get_state shows the window maximized". If a step timed out or a screenshot did not match what

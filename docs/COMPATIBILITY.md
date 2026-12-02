@@ -5,12 +5,14 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
 | App | Toolkit | Renders via | Decorations | Notes |
 |-----|---------|-------------|-------------|-------|
 | gtk3-demo | GTK 3 | wl_shm | client (CSD) | Header-bar drag moves the window (paced `mouse_drag`); popup menus positioned correctly |
+| adwaita-1-demo | GTK 4.24 + libadwaita | linux-dmabuf (GPU) | client (CSD) | Needs `GSK_RENDERER=ngl` (or `gl`, `cairo`) in `launch` env: the default Vulkan renderer fails, see [known limitations](#known-limitations) |
 | KWrite / Kate | Qt 6 | wl_shm | server | Typing, copy/paste via clipboard both directions |
 | Konsole | Qt 6 | wl_shm | server | |
 | Alacritty | winit + EGL | linux-dmabuf (GPU) | server | Linear dmabufs; `LIBGL_ALWAYS_SOFTWARE=1` forces wl_shm |
 | kitty | GLFW + EGL | linux-dmabuf (GPU) | server | |
-| Firefox | GTK 3 + WebRender | linux-dmabuf (GPU) | client | Subsurfaces + viewporter; `isolate_home` gives a fresh profile |
+| Firefox | GTK 3 + WebRender | linux-dmabuf (GPU) | client | Subsurfaces + viewporter; its content subsurface has an empty input region, so the pointer goes to the toplevel; `isolate_home` gives a fresh profile |
 | Chromium | Ozone/Wayland | linux-dmabuf (GPU) | server | Needs no flags; app_id `chromium-browser` |
+| Visual Studio Code | Electron (Ozone/Wayland) | linux-dmabuf (GPU) | server | app_id `com.microsoft.VSCode`; the `code` launcher detaches, so `app_output` is empty. The menu bar opens on a click only after the pointer hovered it (`mouse_move`, then `mouse_click`). Its first window has the size of the whole screen, so the frame reaches past the screen edges |
 
 ### X11 apps (`autode run --xwayland`)
 
@@ -29,16 +31,40 @@ Xwayland runs with `-shm`, so X apps render in software and their buffers arrive
 | Chromium | Ozone/X11 (`x11: true`) | server | app_id `Chromium-browser`; address-bar suggestions (an X popup) drawn |
 | glxgears | GLX | server | No `WM_CLASS`, so `app_id` is empty |
 
-### X11 apps in X native mode (`autode run --xwayland-native --scale 2` and `1.5`)
+## HiDPI
 
-X apps see the physical screen and `Xft.dpi` = 96 × scale, and are copied 1:1 (see
+Checked with `--size 1024x700` at scale 2 and 1.5, every app with a fresh `HOME`. For each app:
+the buffer size and scale protocol from `WAYLAND_DEBUG=1` (in `launch` env), a physical
+screenshot (`ctl screenshot`, full size) looked at for sharp text, a click on a known element
+at its logical position (`get_state` coordinates), and a menu or popup opened.
+
+| App | Scale 2 | Scale 1.5 | Clicks, menus and popups |
+|-----|---------|-----------|--------------------------|
+| gtk3-demo (GTK 3.24) | `set_buffer_scale(2)`, copied 1:1, sharp | Renders at 2 (GTK 3 has integer scales only), reduced to 1.5: legible, a little soft | Rows selected by click; the context menu opens at the pointer |
+| adwaita-1-demo (GTK 4.24, `GSK_RENDERER=ngl`) | `wp_fractional_scale_v1` 240 + `wp_viewport`, 1:1, sharp | Preferred scale 180: buffer 1575x1083 for 1050x722, 1:1, sharp | A sidebar row selected by click; the main-menu popover points at its button; a tooltip under its button |
+| KWrite (Qt 6) | Fractional scale + viewport: 1280x960 for 640x480, sharp | 960x720, sharp | Typing; File menu under the menu bar; dialog buttons hit |
+| Chromium 158 | Fractional scale + viewport, 1:1, sharp | 1506x1020 for 1004x680, 1:1; a `<select>` popup is 95x123 for 63x82, 1:1 | Page elements hit at their CSS position; the `<select>` popup opens under the control. At 1.5 its fade-in stopped half-transparent until the next pointer motion in 2 of 3 tries (not seen at 1, 1.25 or 2) |
+| Visual Studio Code 1.148 (Electron) | Sharp | Sharp | Menus at the right place (hover first, see above) |
+| Firefox 161 | Fractional scale + viewport: 2048x1344 for 1024x672, sharp | Sharp | Page elements hit; the `<select>` dropdown opens under the control |
+| Alacritty 0.17 | Fractional scale: 1600x1200 for 800x600, sharp | 1200x900, sharp | Typing |
+| kitty 0.48 | Fractional scale (buffer scale 1 + viewport): 1280x800, sharp | 960x600, sharp | Typing |
+
+foot and gtk4-demo are not installed on the test machine (adwaita-1-demo stands in for GTK 4).
+`set_scale` from 2 to 1.5 to 1 with adwaita-1-demo and KWrite: each app draws again at once
+with the new buffer size (GTK 4: 2100x1444, 1575x1083, 1050x722; KWrite: 1280x960, 960x720,
+640x480), sharp, with the same logical window geometry. Chromium kept working through
+`set_scale` 2, 1, 1.5 and 1.25 (its `<select>` popup checked at 1, 1.5 and 1.25).
+
+### X11 apps at a scale above 1
+
+Magnified is the default; native is `--xwayland-native` (see
 [USAGE.md](USAGE.md#x11-apps-at-a-scale-above-1)). Checked at 2 and 1.5:
 
-| App | Toolkit | Result |
-|-----|---------|--------|
-| KCalc | Qt 6 xcb | Fully scaled and sharp: 640x480 logical at both scales, tooltips at the right place |
-| gtk3-demo | GTK 3 (`x11: true`) | Text scaled and sharp, widgets and padding at scale-1 size (GTK 3 takes only the font DPI from `Xft.dpi`). With `env` `GDK_SCALE=2`, `GDK_DPI_SCALE=0.5` at scale 2: fully scaled and sharp, clicks land on the right rows |
-| xterm | Xaw | Xft fonts (`-fa Monospace -fs 10`) scale with `Xft.dpi`; core bitmap fonts (the default) do not and render small |
+| App | Toolkit | Magnified (2 and 1.5) | Native (2 and 1.5) |
+|-----|---------|-----------------------|--------------------|
+| KCalc | Qt 6 xcb | Pixel-doubled at 2, uneven at 1.5; clicks on 7 + 8 = give 15, File menu under the menu bar | Fully scaled and sharp: 640x480 logical at both scales; clicks give 15, menus and tooltips at the right place |
+| gtk3-demo | GTK 3 (`x11: true`) | Pixelated; rows hit, the context menu at the pointer | Text scaled and sharp, widgets and padding at scale-1 size (GTK 3 takes only the font DPI from `Xft.dpi`). With `env` `GDK_SCALE=2`, `GDK_DPI_SCALE=0.5` at scale 2: fully scaled and sharp, clicks land on the right rows |
+| xterm | Xaw | Pixelated; typing | Xft fonts (`-fa Monospace -fs 10`) scale with `Xft.dpi` and are sharp; core bitmap fonts (the default) do not and render small |
 
 ## Known limitations
 
@@ -73,13 +99,20 @@ X apps see the physical screen and `Xft.dpi` = 96 × scale, and are copied 1:1 (
 - **Text input**: `type_text` covers ASCII with a US layout. Non-ASCII text can be pasted with
   `clipboard_set` + `ctrl+v`.
 - **No drag-and-drop** between apps (`start_drag` is cancelled), no touch, no tablets.
-- **Single output.** Output scales 1 to 4 (`--scale`), integer or fractional
-  (`wp_fractional_scale_v1`). At scale > 1, apps that ignore the scale and all X11 apps are
-  magnified (pixel-doubled at 2), like the desktop itself. X apps see a logical X screen (root
-  and RandR), so their coordinates are the logical ones, unless the session runs in X native
-  mode (`--xwayland-native`): then X apps see the physical screen and render sharp if they
-  read `Xft.dpi`, and small if they do not. GTK 3 on X11 scales only its text from
-  `Xft.dpi` (`GDK_SCALE` scales the rest at integer scales). At a fractional scale, apps without
-  fractional-scale support render at `ceil(scale)` and are reduced (area average, a little
-  soft), and the desktop's glyph strokes have uneven widths. `set_scale` changes the scale
-  while apps run (not during a recording). See [USAGE.md](USAGE.md#hidpi-output-scale).
+- **Single output, one scale.** Output scales 1 to 4 (`--scale`), integer or fractional, for
+  the whole session: no per-output or per-window scale. See
+  [USAGE.md](USAGE.md#hidpi-output-scale).
+- **HiDPI.** Apps that ignore the scale are magnified (pixel-doubled at 2), like the desktop
+  itself. X11 apps are magnified too, unless the session runs in X native mode
+  (`--xwayland-native`); in native mode, X apps that do not read `Xft.dpi` render small, and
+  GTK 3 on X11 scales only its text (`GDK_SCALE` scales the rest at integer scales). At a
+  fractional scale, apps without fractional-scale support (GTK 3) render at `ceil(scale)` and
+  are reduced (area average, a little soft, as on other compositors), and the desktop's bitmap
+  font has strokes of uneven width. Physical screenshots and recordings at scale 2 have 4× the
+  pixels; MCP screenshots default to the logical size. `set_scale` is refused during a
+  recording and in X native mode.
+- **GTK 4's Vulkan renderer** (the default in GTK 4.24) allocates linear dmabufs that the CPU
+  cannot map on the test machine (amdgpu: `mmap` fails with `EPERM`), so autode disconnects
+  the app (`dmabuf import failed: mmap failed: EPERM` in the log, `Lost connection to Wayland
+  compositor` from the app). Launch GTK 4 apps with `"env": {"GSK_RENDERER": "ngl"}` (or `gl`,
+  `cairo`).

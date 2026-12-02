@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates the README images in docs/images/ by driving real apps in a headless session.
 #   tools/readme_images.sh            # all images
-#   tools/readme_images.sh desktop    # only some of: desktop elements demo
+#   tools/readme_images.sh desktop    # only some of: desktop elements demo hidpi
 #
 # Needs: build/autode, gtk3-demo, kitty, jq, python3 with Pillow, ffmpeg (for demo.gif).
 # Unlike tests/golden/, these images depend on the host's app versions and themes, so they are
@@ -37,7 +37,8 @@ kitty_command() {
 		"kitty -T Terminal -o font_size=10 -o confirm_os_window_close=0 -o cursor_blink_interval=0 bash --norc"
 }
 
-# start_session WIDTHxHEIGHT: a fresh session in its own runtime dir, so window ids start at 1.
+# start_session WIDTHxHEIGHT [autode run options]: a fresh session in its own runtime dir, so
+# window ids start at 1.
 start_session() {
 	stop_session
 	export XDG_RUNTIME_DIR=$WORK/run.$1
@@ -63,7 +64,7 @@ exec = kwrite
 name = Web Browser
 exec = firefox
 INI
-	"$AUTODE" run --size "$1" --config "$XDG_RUNTIME_DIR/autode.ini" --isolate-home --quiet \
+	"$AUTODE" run --size "$1" "${@:2}" --config "$XDG_RUNTIME_DIR/autode.ini" --isolate-home --quiet \
 		> "$XDG_RUNTIME_DIR/out" 2> "$XDG_RUNTIME_DIR/log" &
 	SERVER_PID=$!
 	for _ in $(seq 50); do grep -q AUTODE_READY "$XDG_RUNTIME_DIR/out" && break; sleep 0.1; done
@@ -211,6 +212,28 @@ img.save(dst, optimize=True)
 PY
 }
 
+# HiDPI: a session at output scale 2, saved at its physical size (1920x1080 for 960x540
+# logical). GTK and kitty render at scale 2 and are copied 1:1; the desktop is pixel-doubled.
+shot_hidpi() {
+	echo "hidpi.png"
+	start_session 960x540 --scale 2
+	quiet launch '{"command":["gtk3-demo"]}'
+	quiet wait_for_window app_id=gtk3-demo timeout_ms=15000
+	quiet resize window_id=1 width=560 height=400
+	local term
+	term=$(launch_kitty)
+	settle
+	quiet move window_id="$term" x=380 y=150
+	quiet resize window_id="$term" width=560 height=330
+	settle
+	quiet type_text text="autode ctl get_state | jq -c '.output | {width, height, scale}'"
+	quiet key combo=Return
+	term_done "$term"
+	quiet type_text text="autode ctl mouse_click target=window.1"
+	settle
+	quiet --out "$OUT/hidpi.png" screenshot
+}
+
 # Animated demo: open apps from the Start menu, type into a terminal, query the state.
 shot_demo() {
 	echo "demo.gif"
@@ -261,13 +284,14 @@ shot_demo() {
 }
 
 targets=("$@")
-[[ ${#targets[@]} -eq 0 ]] && targets=(desktop elements demo)
+[[ ${#targets[@]} -eq 0 ]] && targets=(desktop elements demo hidpi)
 for t in "${targets[@]}"; do
 	case $t in
 	desktop) shot_desktop ;;
 	elements) shot_elements ;;
 	demo) shot_demo ;;
-	*) echo "unknown image $t (desktop, elements, demo)" >&2; exit 1 ;;
+	hidpi) shot_hidpi ;;
+	*) echo "unknown image $t (desktop, elements, demo, hidpi)" >&2; exit 1 ;;
 	esac
 done
 stop_session
