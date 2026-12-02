@@ -1,7 +1,8 @@
 # Auto DE — Project Plan
 
-> Status (2026-11-29): milestones 1–9 implemented, including Xwayland
-> ([Milestone 9](#milestone-9-xwayland)). See README.md and docs/COMPATIBILITY.md.
+> Status (2026-12-02): milestones 1–9 implemented, including Xwayland
+> ([Milestone 9](#milestone-9-xwayland)). HiDPI is planned as
+> [Milestone 10](#milestone-10-hidpi). See README.md and docs/COMPATIBILITY.md.
 
 ## Context
 
@@ -23,7 +24,7 @@ Repo today: only `README.md`.
   - **Zero-dependency dmabuf approach:** advertise only `DRM_FORMAT_MOD_LINEAR` (ARGB8888/XRGB8888/ABGR8888/XBGR8888) through linux-dmabuf v4 feedback, with main_device = `/dev/dri/renderD128` (its `dev_t` comes from `stat`).
   - Composite by `mmap`ing the dmabuf fd and bracketing reads with `DMA_BUF_IOCTL_SYNC`, which also waits on implicit fences. No GBM/EGL.
   - Fallback for tiled-only drivers is out of scope: those clients can use `LIBGL_ALWAYS_SOFTWARE=1`, where Mesa's swrast renders through wl_shm.
-- **Out of scope for v1:** Xwayland (now milestone 9), DRM/KMS on real hardware, multi-output, HiDPI/fractional scale, AT-SPI accessibility trees, IME/text-input.
+- **Out of scope for v1:** Xwayland (now milestone 9), DRM/KMS on real hardware, multi-output, HiDPI/fractional scale (now milestone 10), AT-SPI accessibility trees, IME/text-input.
 
 ## Architecture
 
@@ -93,7 +94,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 - xdg-shell: wm_base ping/pong, toplevel configure/ack, min/max size, maximize/minimize/fullscreen requests, popups with a simplified positioner (anchor/gravity plus flip/slide constraint adjustment inside the output), popup grabs.
 - xdg-decoration: prefer server-side, so we draw Win95-style frames. Apps with their own decorations (GTK) still get a taskbar entry, focus, and a thin focus frame.
 - wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop in a basic form.
-- Output: one fixed-size wl_output, scale 1, 60 Hz.
+- Output: one fixed-size wl_output, scale 1, 60 Hz. (Milestone 10 adds integer and fractional scale.)
 
 **Input**
 - No libinput. All input is either injected by automation or forwarded from the host (nested mode).
@@ -146,6 +147,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 8. **GPU + compat:** linux-dmabuf v4 (linear/mmap), viewporter, cursor-shape, single-pixel-buffer, subsurfaces hardening. Compatibility matrix with installed apps: gtk3-demo (GTK3), kwrite/kate/konsole (Qt6), alacritty/kitty (EGL → dmabuf), firefox, chromium-browser.
 
 9. **Xwayland:** X11 apps through a rootless Xwayland child process, with autode as the X11 window manager. See [Milestone 9](#milestone-9-xwayland).
+10. **HiDPI:** integer and fractional output scale, with a logical coordinate space for the WM and the control API. See [Milestone 10](#milestone-10-hidpi).
 
 Each milestone ends with a working, testable binary. Milestones 1–4 are the critical path; 5–8 can be reordered.
 
@@ -421,3 +423,256 @@ Notes (as built, `src/server/xwm_selection.odin`):
 - Copy and paste work between X apps, Wayland apps and the automation API.
 - Without `--xwayland`, the behavior and all existing goldens are unchanged.
 - `./build.sh && ./build.sh test` passes with and without Xwayland installed (X tests skip).
+
+## Milestone 10: HiDPI
+
+Goal: a session can run at an output scale above 1 (integer such as 2, or fractional such as
+1.25, 1.5, 1.75). Apps render at that scale, as they do on a real HiDPI screen. Tests can find
+HiDPI bugs (blurry text, wrong sizes, wrong click positions) with byte-identical screenshots.
+
+### How it works
+
+There are two coordinate spaces:
+
+- **Logical:** the window manager, the shell layout, input and the control API. `--size` is
+  the logical size. A window at (32, 32) with a size of 640x480 has these values at every scale.
+- **Physical:** the framebuffer, screenshots, recordings and the nested host buffer. The
+  physical size is the logical size multiplied by the scale.
+
+Only the render pass, the capture paths (screenshot, recording, `wait_for_change`) and the
+nested backend use physical pixels. All other code stays logical, so most of the compositor
+does not change.
+
+```
+logical (WM, shell layout, input, control API)
+   │  phys(): integer math, scale stored as 120ths
+   ▼
+physical framebuffer ──► screenshot / recorder / wait_for_change / nested host buffer
+   ▲
+client buffers: buffer_scale N, or a viewport plus wp_fractional_scale_v1
+```
+
+The scale is stored as an integer in 120ths (`scale120`: 1 = 120, 1.5 = 180, 2 = 240), the
+same unit as wp_fractional_scale_v1. The conversion uses integer math only, so the result does
+not depend on floating-point rounding:
+
+- `phys(v) = (v * scale120 + 60) / 120` (round half up).
+- A logical rect maps through its two edges: `[phys(x), phys(x + w))`. Adjacent shell
+  elements therefore tile with no gaps and no overlaps.
+- A client surface is placed at `phys(x)`. Its physical size is `phys(w)` x `phys(h)`, which
+  is the buffer size that wp_fractional_scale_v1 tells the client to use. When the buffer size
+  is equal to the physical size, the surface is copied 1:1 with no resampling. This is the
+  sharp path that HiDPI-aware apps get.
+- The cascade positions (32 + n·24) map to whole physical pixels at 1.25, 1.5, 1.75 and 2.
+
+### Decisions (confirmed with the user)
+
+- **Integer and fractional scale.** Integer scale is built first, then fractional scale is
+  added in a later package. Most real HiDPI bugs show up at fractional scales.
+- **The control API uses logical coordinates.** `get_state` geometry, element bounding boxes,
+  `mouse_*` x/y, `region` parameters and `move`/`resize` keep the values they have at scale 1.
+  Scripts written at scale 1 keep working. `mouse_*` already accepts fractional x/y
+  (`param_f64`), so a script can address one physical pixel.
+- **Screenshots are physical.** A full screenshot at scale 2 of a 1920x1080 session is
+  3840x2160. The reply's `scale` is the number of image pixels per logical pixel (2 here, or
+  2 × the requested downscale). The rule that agents use today stays correct:
+  `screen x = x + image_x / scale`.
+- **X11 apps: magnified first, native later.** First, Xwayland sees a scale-1 output of the
+  logical size and the compositor magnifies X windows (pixelated, but correct and
+  deterministic). Later, an opt-in native mode lets X apps render sharp at physical size
+  (package 10.6). Rootless Xwayland has no `-hidpi` mode (`-hidpi` works only rootful).
+- **The scale can change while the session runs** (`set_scale`), as a late package. Startup
+  options come first. Tests can then check how an app handles a live scale change.
+
+### Design decisions (proposed in this plan)
+
+- **The shell is the scale-1 desktop, magnified.** Shell primitives (rects, bevels, gradients,
+  patterns, glyphs, the software cursor) take logical coordinates and map each logical pixel
+  through `phys()`. At scale 2 the desktop is pixel-doubled: the Win95 look stays sharp and the
+  bitmap font needs no second size. At fractional scales some glyph strokes are 1 px wide and
+  some are 2 px wide. This is legible and deterministic, and it is a documented limitation.
+  At scale 1 the output must be byte-identical to today (a fast path when `scale120 == 120`).
+- **Resampling of client buffers:** 1:1 copy when the sizes match. Nearest-neighbour when the
+  buffer is magnified (a scale-1 app on a scale-2 output looks pixel-doubled, like the shell).
+  Area average in integer fixed-point when the buffer is reduced (for example GTK3, which
+  renders at scale 2 on a 1.5 output). Area average is deterministic and is easier to read
+  than nearest-neighbour when an image is reduced.
+- **`wl_output.scale` is `ceil(scale)`.** Integer-only clients (GTK3, older Qt) render at 2 on
+  a 1.5 output, and the compositor reduces their buffers. `wl_output.mode` is the physical size.
+  `wl_output.geometry` keeps the physical size in mm of a 96 dpi logical screen: a HiDPI screen
+  is the same size, with more pixels.
+- **MCP screenshots default to the logical size.** At scale > 1, the `screenshot` tool uses a
+  default downscale of `1 / scale` (area average), so the image size matches the coordinates
+  the agent clicks, and the token cost stays the same as at scale 1. An agent can ask for
+  `scale: 1` to get the full physical image. `autode ctl screenshot` keeps the full physical
+  image by default.
+- **The host's scale variables are removed for launched apps.** `GDK_SCALE`, `GDK_DPI_SCALE`,
+  `QT_SCALE_FACTOR`, `QT_SCREEN_SCALE_FACTORS`, `QT_AUTO_SCREEN_SCALE_FACTOR` and
+  `ELM_SCALE` are removed from the inherited environment, so the host's settings do not change
+  the result. `launch{env}` can still set them explicitly.
+
+### Work packages
+
+Each package is one PR. 10.1 is a refactor: all goldens stay byte-identical. Each PR updates
+the docs for what it adds (CONTROL.md, USAGE.md, COMPATIBILITY.md, `TOOLS` and
+`MCP_INSTRUCTIONS` in `src/mcp.odin`) and passes `./build.sh && ./build.sh test`.
+
+```
+10.1 scale model ─► 10.2 integer scale ─┬─► 10.3 xdg_output + Xwayland ─┐
+                                        │                               ├─┬─► 10.5 set_scale ─────┐
+                                        └─► 10.4 fractional scale ──────┘ └─► 10.6 X native mode ─┴─► 10.7 compat + docs
+```
+
+10.3 and 10.4 do not depend on each other and can be done in parallel. 10.5 and 10.6 need both,
+and can also be done in parallel.
+
+#### 10.1 Scale model and render canvas (refactor)
+
+- [ ] `srv.scale120` (always 120 in this package), `srv.phys_w`/`srv.phys_h`, and the
+      helpers `phys(v)`, `phys_rect(r)` (edge mapping) and `phys_size(w, h)`. Unit tests: rects
+      tile with no gaps at 1.25/1.5/1.75/2, and rounding is half up.
+- [ ] `render.Canvas` (`Image` + `scale120`). The shell primitives (`fill_rect`, `stroke_rect`,
+      `draw_bevel`, gradients, `draw_pattern`, `draw_text`, caption buttons, cursors) take a
+      canvas and logical coordinates. The fast path at 120 is the code of today.
+- [ ] The framebuffer is `phys_w` x `phys_h`. `render_frame` places surfaces at `phys(x)`.
+      `draw_surface` chooses the destination size with `phys_size`.
+- [ ] Screenshot, recorder and `wait_for_change` convert logical areas (window frame,
+      `region`) to physical areas with `phys_rect` in one helper.
+- [ ] The nested backend uses the physical size for its buffers (equal to the logical size here).
+
+Done when: no behavior change, all goldens are identical, and no code outside the render pass,
+the capture paths and `nested.odin` reads `srv.fb` size or uses physical pixels.
+
+#### 10.2 Integer scale
+
+- [ ] `--scale N` and `[session] scale = N`. Accepted: 1 ≤ N ≤ 4. Here only integers; a
+      fractional value gives the error `fractional scale not supported yet`. Usage text,
+      USAGE.md. The ready line adds `scale=N` when the scale is not 1.
+- [ ] `wl_output`: `scale`, physical `mode`, geometry in mm from the logical size.
+- [ ] `wl_surface.enter` for every surface that becomes visible on the output: toplevels
+      (today), popups, subsurfaces, overlays and cursor surfaces. GTK3 chooses its scale from
+      the outputs its surface entered.
+- [ ] `wl_surface.preferred_buffer_scale` (wl_surface v6; we advertise wl_compositor v6
+      already) and `preferred_buffer_transform` (normal), sent with the first enter.
+- [ ] Compositing: 1:1 copy when the buffer size is equal to the physical size, else
+      nearest-neighbour (`blit_scaled`). A scale-1 client on a scale-2 output is pixel-doubled.
+- [ ] The shell and the software cursor at scale 2 through the canvas (pixel-doubled).
+      Client cursor surfaces follow their buffer scale; cursor-shape bitmaps are magnified.
+- [ ] `get_state.output` adds `scale` (number), `physical_width` and `physical_height`.
+      `width`/`height` stay logical.
+- [ ] Screenshot reply `scale` = output scale × requested downscale. The `scale` parameter
+      stays a downscale factor in (0, 1] of the physical image. MCP default `1 / scale` (see
+      above). Update the `MCP_INSTRUCTIONS` text about coordinates.
+- [ ] Recordings are physical size. The `region` is logical.
+- [ ] Nested: the host window keeps the logical size. The host buffer is physical, with
+      `wl_surface.set_buffer_scale(scale)`. Host pointer coordinates are logical already.
+- [ ] Remove the host scale variables from the environment of launched apps (see above).
+- [ ] Xwayland, for now: the Xwayland client sees `wl_output` scale 1 and the logical size as
+      its mode, so X apps behave as at scale 1 and are magnified (per-client output events,
+      based on the global filter from 9.3).
+- [ ] `tests/test_client`: `--scale N` (sets `buffer_scale N`, draws its pattern at N×) and
+      prints `enter`, `preferred_buffer_scale` and the output scale it gets.
+- [ ] Integration tests at scale 2: golden of the desktop with a scale-1 client (magnified) and
+      a scale-2 client (1:1); `get_state` values are logical; a `mouse_click` at a logical
+      point arrives at the expected surface-local position; screenshot reply `scale` is 2;
+      `region` screenshot and `wait_for_change` with a logical region. All scale-1 goldens stay
+      identical. `tests/mcp_smoke.py`: screenshot at scale 2 (default logical size, `scale: 1`
+      gives the physical size).
+
+#### 10.3 xdg_output and Xwayland at scale > 1
+
+- [ ] Vendor `xdg-output-unstable-v1.xml`, add it to `PROTOCOLS`, `./build.sh gen`.
+- [ ] `zxdg_output_manager_v1` v3: logical position (0, 0), logical size, name and
+      description, `done` through `wl_output.done` (v3 rule).
+- [ ] Verify with Xwayland 24.1 that a rootless X root is the logical size at scale 2 (with
+      the scale-1 per-client output from 10.2), and that RandR reports the logical size. X
+      windows, override-redirect windows and `_NET_WM_MOVERESIZE` land on the correct logical
+      positions.
+- [ ] Integration test (skipped without Xwayland): `x11_client` at scale 2, golden (magnified),
+      click and key events arrive at the correct X coordinates.
+
+#### 10.4 Fractional scale
+
+- [ ] Vendor `fractional-scale-v1.xml` (staging), add it to `PROTOCOLS`, `./build.sh gen`.
+- [ ] `wp_fractional_scale_manager_v1` v1: `get_fractional_scale` → `preferred_scale(scale120)`,
+      sent at once and again when the scale changes. `fractional_scale_exists` error.
+- [ ] `--scale` accepts fractional values. The value is rounded to the nearest 1/120; the
+      effective value is in `get_state.output.scale`. `wl_output.scale` and
+      `preferred_buffer_scale` are `ceil(scale)`.
+- [ ] `render.blit_scaled_area`: area average in integer fixed-point, used when a buffer is
+      reduced. Unit test: the same input gives the same bytes; a 2:1 reduction of a pattern
+      gives exact averages.
+- [ ] The shell at fractional scales through the canvas (uneven strokes, see above).
+- [ ] Nested at a fractional scale: the host surface gets a `wp_viewport` with the logical
+      size as its destination. If the host has no `wp_viewporter`: error
+      `nested fractional scale needs wp_viewporter on the host`.
+- [ ] `tests/test_client --fractional`: binds wp_fractional_scale_v1 and wp_viewporter,
+      renders at the preferred scale into a buffer of `phys_size`, sets the viewport
+      destination to its logical size, and prints `fractional_scale 180`.
+- [ ] Integration tests at 1.5: golden with a fractional client (1:1, sharp), a scale-2 client
+      (reduced) and a scale-1 client (magnified); the same run twice gives byte-identical PNGs.
+
+#### 10.5 `set_scale`
+
+- [ ] Control method `set_scale{scale}` and MCP tool `set_scale`. It sets `scale120`, sizes
+      the framebuffer again, sends `wl_output` `scale`/`mode`/`done` and the `xdg_output`
+      events, `preferred_buffer_scale` and `preferred_scale` to all surfaces, and damages all.
+      Window positions and sizes do not change (they are logical).
+- [ ] Nested: make the host buffers again; the host window keeps its logical size.
+- [ ] Refused while a recording runs (`cannot change scale while recording`): the frame
+      size of the video cannot change. In X native mode (10.6), refused until that mode
+      supports it.
+- [ ] Waits that are running keep their logical regions. A `wait_for_change` that is running
+      fires, because every pixel changes.
+- [ ] Tests: `set_scale` 1 → 2 → 1.5 with the test client in `--scale` and `--fractional`
+      modes; the client prints the new scales; goldens after each change; `get_state` values
+      stay logical. CONTROL.md, `TOOLS`, `tests/mcp_smoke.py`.
+
+#### 10.6 X native mode (opt-in)
+
+Sharp X apps, the way KWin does it. Off by default; `[session] xwayland_scale = native` or
+`--xwayland-native`.
+
+- [ ] The Xwayland client sees `wl_output` scale 1 and the physical size; `xdg_output` gives
+      the physical size too. The X root is physical.
+- [ ] Surfaces of the Xwayland client count as buffer scale `scale` (physical buffer, logical
+      size = buffer size / scale). At fractional scales the size uses `phys_size` in reverse.
+- [ ] The XWM converts at its boundary: ConfigureWindow and synthetic ConfigureNotify
+      (logical → X), ConfigureRequest, override-redirect positions, `WM_NORMAL_HINTS`,
+      `_NET_WM_MOVERESIZE` and `_NET_FRAME_EXTENTS` (X → logical, and back).
+- [ ] `Xft.dpi: 96 × scale` in the `RESOURCE_MANAGER` property of the root, so GTK and Qt
+      X apps scale their content. Apps that do not read it render small (documented).
+- [ ] Tests: `x11_client` at scale 2 and 1.5 in native mode (sharp golden, events at physical
+      X coordinates), plus the magnified mode unchanged.
+
+#### 10.7 Compatibility and docs
+
+- [ ] Compatibility matrix at 2 and 1.5: gtk3-demo (integer, reduced at 1.5), gtk4-demo
+      (fractional), a Qt6 app (fractional), Chromium/Electron, Firefox, foot or alacritty,
+      kitty; X apps magnified and native. Check text sharpness, click positions and popup
+      positions.
+- [ ] COMPATIBILITY.md: a HiDPI section with rows and known limitations (below).
+- [ ] README (a scale-2 screenshot), USAGE.md (a HiDPI testing workflow), CONTROL.md,
+      `.claude/skills/autode/SKILL.md`, `MCP_INSTRUCTIONS`, and remove HiDPI from "Planned for
+      later" in AGENTS.md.
+
+### Known limitations to document
+
+- X apps are magnified (pixelated) unless X native mode is on. In native mode, X apps that do
+  not read `Xft.dpi` render small.
+- The shell text at fractional scales has strokes of uneven width (a magnified bitmap font).
+- Apps without fractional-scale support render at `ceil(scale)` and are reduced, so they are a
+  little soft at 1.25/1.5/1.75 (the same as on other compositors).
+- Physical screenshots and recordings at scale 2 have 4× the pixels. MCP screenshots default to
+  the logical size.
+- One scale for the whole session (one output). No per-window or per-output scale.
+
+### Done when
+
+- `autode run --scale 2` and `--scale 1.5` run the Wayland test client in all three modes
+  (scale 1, integer, fractional) and the X test client, with byte-identical screenshots between
+  runs.
+- Scripts written for scale 1 (logical coordinates, element ids) work unchanged at scale 2.
+- `set_scale` changes the scale of a running session, and apps get the new scale.
+- At scale 1 the behavior and all existing goldens are unchanged.
+- `./build.sh && ./build.sh test` passes with and without Xwayland installed.
