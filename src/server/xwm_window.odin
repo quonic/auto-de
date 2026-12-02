@@ -312,6 +312,7 @@ xwm_overlay_show :: proc(xw: ^X11_Window) {
 	}
 	xw.in_overlays = true
 	append(&srv.overlays, xw)
+	surface_enter_output(xw.surface)
 	damage_all()
 }
 
@@ -402,6 +403,9 @@ xwm_pair :: proc(xw: ^X11_Window, s: ^Surface) {
 	}
 	xw.surface = s
 	s.xwl_window = xw
+	if xw.in_overlays {
+		surface_enter_output(s)
+	}
 	xwm_try_show(xw)
 }
 

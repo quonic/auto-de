@@ -30,6 +30,7 @@ display `autode-N`, and scripts connect to the control socket
 | Option | Meaning |
 |--------|---------|
 | `--size WxH` | Screen size. Default `1920x1080` (most apps fit), from 320x240 to 8192x8192. An app larger than the screen is not shrunk |
+| `--scale N` | Output scale, an integer from 1 to 4 (default 1). See [HiDPI](#hidpi-output-scale) |
 | `--clock HH:MM` | Freeze the taskbar clock, for deterministic screenshots |
 | `--config FILE` | INI file with the Start menu entries and session settings (see [below](#configuration-file)) |
 | `--isolate-home` | Launch every app with a fresh, empty `HOME` |
@@ -128,8 +129,9 @@ in `get_state` and have no `window.<id>.*` elements. Use `minimize`, `maximize`,
 `move` and `resize` with their `window_id`, or drag the app's own header bar with `mouse_drag`.
 
 **Scaled and cropped screenshots.** `screenshot` accepts `scale` (for example `0.5`),
-`window_id` or `region`. Its reply gives the `x`, `y` and `scale` of the image, so a point in
-the image maps back to the screen like this:
+`window_id` or `region`. Its reply gives the `x`, `y` and `scale` of the image (`scale` is
+image pixels per screen pixel, so it includes the [output scale](#hidpi-output-scale)), and a
+point in the image maps back to the screen like this:
 
 ```text
 screen_x = x + image_x / scale
@@ -176,6 +178,7 @@ autode ctl launch '{"command":["./myapp"],"cwd":"/src/myapp","env":{"MYAPP_DEBUG
 [session]
 clock = 12:00              ; freeze the clock for deterministic screenshots
 xwayland = on              ; like --xwayland
+scale = 2                  ; like --scale
 
 [app.1-terminal]           ; Start menu entries, sorted by section name
 name = Terminal
@@ -189,6 +192,35 @@ exec = kwrite
 Pass it with `autode run --config autode.ini`. `exec` is split on whitespace and honors
 `'...'` and `"..."` quoting. Without a config, the Start menu lists common apps found in
 `PATH`.
+
+## HiDPI (output scale)
+
+```sh
+autode run --size 960x540 --scale 2 --clock 12:00 &
+# AUTODE_READY display=autode-0 control=/run/user/1000/autode-0.ctl scale=2
+```
+
+At `--scale 2` apps render as on a real HiDPI screen: `wl_output` reports scale 2 and the
+physical mode (1920x1080 here), every surface gets `wl_surface.enter` and
+`preferred_buffer_scale 2`, and an app that renders at buffer scale 2 is copied 1:1 (sharp).
+An app that ignores the scale is magnified (pixel-doubled), and so is the desktop itself.
+
+- **Coordinates stay logical.** `--size`, `get_state` (windows, elements, pointer), `mouse_*`,
+  `region`, `move` and `resize` have the values they have at scale 1, so scripts written at
+  scale 1 keep working. `get_state.output` adds `scale`, `physical_width` and
+  `physical_height`.
+- **Images are physical.** A full screenshot here is 1920x1080, with reply `scale` 2. Use
+  `screen_x = x + image_x / scale` as always. `scale=0.5` (or `logical=true`) reduces it to
+  the logical size with an area average. The MCP `screenshot` tool returns the logical size by
+  default. Recordings have the physical size; `record_start` replies with `scale`.
+- **X11 apps** see a scale-1 screen of the logical size and are magnified.
+- Launched apps do not inherit the host's `GDK_SCALE`, `GDK_DPI_SCALE`, `QT_SCALE_FACTOR`,
+  `QT_SCREEN_SCALE_FACTORS`, `QT_AUTO_SCREEN_SCALE_FACTOR` or `ELM_SCALE`. Set them with
+  `launch {env}` to test them.
+- `--nested` shows the session at its logical size, with a physical buffer (buffer scale 2).
+
+Fractional scales (1.25, 1.5, ...) are not supported yet: `--scale 1.5` fails with
+`fractional scale not supported yet`.
 
 ## X11 apps (Xwayland)
 
@@ -263,7 +295,7 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 
 `autode mcp` is an MCP server on stdio. It starts its own headless session (and stops it on
 exit), so the agent needs nothing else running. It accepts the session options `--size`,
-`--config`, `--clock`, `--isolate-home` and `--nested`. To share a session with a script, start
+`--scale`, `--config`, `--clock`, `--isolate-home`, `--nested` and `--xwayland`. To share a session with a script, start
 `autode run` yourself and pass `--attach <control socket>`.
 
 Each MCP tool call becomes one control request. The tool names and their mapping to control

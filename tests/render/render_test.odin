@@ -1,5 +1,6 @@
 package render_test
 
+import "core:slice"
 import "core:testing"
 import "autode:render"
 
@@ -234,5 +235,55 @@ canvas_origin_matches_crop :: proc(t: ^testing.T) {
 		defer render.image_destroy(&got)
 		draw_scene(render.canvas_make(&got, s, area.x, area.y))
 		expect_same(t, &got, &want, "crop")
+	}
+}
+
+@(test)
+scale_area_averages_exactly :: proc(t: ^testing.T) {
+	// 2:1 of a 4x2 image: each output pixel is the exact average of a 2x2 block.
+	src := render.image_make(4, 2)
+	defer render.image_destroy(&src)
+	copy(src.pixels, []u32 {
+		0xff000000, 0xff0000ff, 0xffffffff, 0xffffffff,
+		0xff00ff00, 0xffff0000, 0xffffffff, 0xff000000,
+	})
+	out := render.scale_area(&src, 0.5)
+	defer render.image_destroy(&out)
+	testing.expect_value(t, out.width, 2)
+	testing.expect_value(t, out.height, 1)
+	// (0+0+0+255)/4 = 63.75 -> 64 for R, G and B; alpha stays opaque.
+	testing.expect_value(t, out.pixels[0], 0xff404040)
+	// 3 white + 1 black: 191.25 -> 191
+	testing.expect_value(t, out.pixels[1], 0xffbfbfbf)
+
+	// A 1px checkerboard reduced 2:1 is uniform grey (127.5 rounds half up).
+	chk := render.image_make(6, 6)
+	defer render.image_destroy(&chk)
+	for &p, i in chk.pixels {
+		p = (i % 6 + i / 6) % 2 == 0 ? 0xffffffff : 0xff000000
+	}
+	half := render.scale_area(&chk, 0.5)
+	defer render.image_destroy(&half)
+	for p in half.pixels {
+		testing.expect_value(t, p, 0xff808080)
+	}
+
+	// A non-integer factor: weights are exact, and the same input gives the same bytes.
+	a := render.scale_area(&chk, 0.4)
+	defer render.image_destroy(&a)
+	b := render.scale_area(&chk, 0.4)
+	defer render.image_destroy(&b)
+	testing.expect_value(t, a.width, 2)
+	testing.expect(t, slice.equal(a.pixels, b.pixels))
+	// Flat colors stay flat at any factor.
+	flat := render.image_make(7, 5)
+	defer render.image_destroy(&flat)
+	for &p in flat.pixels {
+		p = 0xff336699
+	}
+	f := render.scale_area(&flat, 0.3)
+	defer render.image_destroy(&f)
+	for p in f.pixels {
+		testing.expect_value(t, p, 0xff336699)
 	}
 }

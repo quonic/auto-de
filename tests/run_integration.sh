@@ -234,6 +234,61 @@ ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status"
 SERVER_PID=
 
+echo "test: output scale 2 (logical API, physical pixels)"
+"$AUTODE" run --size 640x480 --scale 2 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+grep -q 'AUTODE_READY .* scale=2' "$WORK/server.out" || fail "no scale=2 in the ready line"
+state_is "d['output'] == {'width': 640, 'height': 480, 'scale': 2.0, 'physical_width': 1280, 'physical_height': 960}" || fail "get_state output at scale 2"
+"$AUTODE" run --scale 1.5 > /dev/null 2> "$WORK/scale.err" && fail "--scale 1.5 must fail"
+grep -q 'fractional scale not supported yet' "$WORK/scale.err" || fail "fractional scale error: $(cat "$WORK/scale.err")"
+"$AUTODE" run --scale 5 > /dev/null 2>&1 && fail "--scale 5 must fail"
+S1=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Scale1\",\"--size\",\"160x120\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=Scale1 >/dev/null || fail "scale-1 client window"
+S2=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Scale2\",\"--size\",\"160x120\",\"--scale\",\"2\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=Scale2 >/dev/null || fail "scale-2 client window"
+for pid in "$S1" "$S2"; do
+	for expect in 'output_mode 1280 960' 'output_scale 2' 'surface_enter' 'preferred_buffer_scale 2'; do
+		wait_output "$pid" "$expect" || fail "client $pid did not receive: $expect"
+	done
+done
+ctl move window_id=2 x=240 y=16 >/dev/null
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null || fail "wait_for_idle at scale 2"
+state_is "win(1)['content'] == {'x': 20, 'y': 39, 'width': 160, 'height': 120} and win(2)['content'] == {'x': 244, 'y': 39, 'width': 160, 'height': 120}" \
+	|| fail "window geometry at scale 2 is not logical"
+# Scale-1 client magnified (pixel-doubled), scale-2 client 1:1 (sharp 1px checkerboard).
+check_golden scale2_desktop
+ctl screenshot | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['width'],r['height'],r['scale'])==(1280,960,2.0) else 1)" || fail "full screenshot at scale 2"
+ctl screenshot window_id=2 | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['x'],r['y'],r['width'],r['height'],r['scale'])==(240,16,336,294,2.0) else 1)" || fail "window screenshot at scale 2"
+ctl screenshot '{"region":{"x":244,"y":39,"width":80,"height":60},"scale":0.5}' | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['x'],r['y'],r['width'],r['height'],r['scale'])==(244,39,80,60,1.0) else 1)" || fail "downscaled region screenshot at scale 2"
+ctl screenshot logical=true | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['width'],r['height'],r['scale'])==(640,480,1.0) else 1)" || fail "logical screenshot at scale 2"
+# A click at a logical point arrives at the logical surface-local position.
+ctl mouse_click x=264 y=60 >/dev/null
+wait_output "$S2" 'pointer_enter 20 21' || fail "scale-2 client: click position"
+wait_output "$S2" 'button 272 released' || fail "scale-2 client: button"
+ctl mouse_click x=120 y=100 >/dev/null
+wait_output "$S1" 'pointer_enter 100 61' || fail "scale-1 client: click position"
+# wait_for_change with a logical region (window 2's title bar changes when window 1 is focused).
+ctl wait_for_change '{"region":{"x":240,"y":16,"width":168,"height":20},"timeout_ms":200}' >/dev/null 2>&1 && fail "wait_for_change: static region at scale 2"
+( sleep 0.2; ctl focus window_id=2 >/dev/null ) &
+BG=$!
+ctl wait_for_change '{"region":{"x":240,"y":16,"width":168,"height":20},"timeout_ms":3000}' | grep -q '"changed":true' || fail "wait_for_change with a logical region at scale 2"
+wait "$BG"
+ctl record_start "{\"path\":\"$WORK/rec2.y4m\",\"region\":{\"x\":10,\"y\":20,\"width\":100,\"height\":50}}" | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['x'],r['y'],r['width'],r['height'],r['scale'])==(10,20,200,100,2.0) else 1)" || fail "record_start at scale 2"
+sleep 0.2
+ctl record_stop >/dev/null || fail "record_stop at scale 2"
+head -c 22 "$WORK/rec2.y4m" | grep -q 'YUV4MPEG2 W200 H100' || fail "recording at scale 2 is not physical"
+# A nested session at scale 2: physical host buffer with buffer scale 2, logical window size.
+WAYLAND_DISPLAY=autode-0 "$AUTODE" run --size 320x240 --scale 2 --nested --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
+NESTED_PID=$!
+ctl wait_for_window title="Auto DE (autode-1, view only)" match=exact timeout_ms=5000 >/dev/null || fail "nested window at scale 2"
+state_is "[w for w in d['windows'] if w['app_id'] == 'autode'][0]['content']['width'] == 320" || fail "nested window is not the logical size"
+AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl quit >/dev/null
+wait "$NESTED_PID" || fail "nested exit at scale 2"
+ctl quit >/dev/null
+wait "$SERVER_PID" || fail "server exit status at scale 2"
+SERVER_PID=
+
 # X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.
 x_hello() {
 	python3 -I - "$1" "${2:-fs}" <<'PY'

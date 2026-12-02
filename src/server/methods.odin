@@ -71,8 +71,11 @@ Window_Info :: struct {
 State_Info :: struct {
 	display:   string,
 	output:    struct {
-		width:  int,
-		height: int,
+		width:           int, // logical
+		height:          int,
+		scale:           f64, // physical pixels per logical pixel
+		physical_width:  int, // framebuffer, full screenshots and recordings
+		physical_height: int,
 	},
 	frame:     u64,
 	windows:   []Window_Info,
@@ -130,6 +133,9 @@ method_get_state :: proc(req: ^Request) {
 	}
 	st.output.width = srv.width
 	st.output.height = srv.height
+	st.output.scale = scale_f64()
+	st.output.physical_width = srv.phys_w
+	st.output.physical_height = srv.phys_h
 	st.elements = element_infos()
 	st.start_menu_open = shell.start_open
 	st.clock = shell.clock_text
@@ -147,8 +153,12 @@ method_get_state :: proc(req: ^Request) {
 
 // ---------------------------------------------------------------------------
 // screenshot
-//   params: window_id?: int, region?: {x,y,width,height}, scale?: float (0..1],
+//   params: window_id?: int, region?: {x,y,width,height} (logical),
+//           scale?: float (0..1], downscale of the physical image,
+//           logical?: bool, downscale to the logical size (scale = 1 / output scale;
+//                   the MCP tool's default), include_cursor?: bool,
 //           path?: string (write PNG here instead of returning base64)
+//   reply scale: image pixels per logical pixel (output scale x downscale)
 // ---------------------------------------------------------------------------
 
 // Render now if anything changed since the last frame.
@@ -193,11 +203,18 @@ method_screenshot :: proc(req: ^Request) {
 		draw_cursor(capture_canvas(&img, pa), int(seat.px), int(seat.py))
 	}
 	scale, has_scale := param_f64(req, "scale")
-	if has_scale && scale > 0 && scale < 1 {
+	if logical, _ := param_bool(req, "logical"); logical && !has_scale {
+		scale, has_scale = 1 / scale_f64(), true
+	}
+	if !has_scale || scale <= 0 || scale >= 1 {
+		scale = 1
+	} else if srv.scale120 == render.SCALE_1 {
 		img = render.scale_nearest(&img, scale, context.temp_allocator)
 	} else {
-		scale = 1
+		// A reduced HiDPI image: the area average keeps thin strokes readable.
+		img = render.scale_area(&img, scale, context.temp_allocator)
 	}
+	scale *= scale_f64()
 
 	data, ok := encode_png(&img)
 	if !ok {

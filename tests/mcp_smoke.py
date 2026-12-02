@@ -73,6 +73,25 @@ print("ok: get_state + error reporting")
 proc.stdin.close()
 proc.wait(timeout=5)
 
+# Output scale 2: screenshots default to the logical size; scale=1 is the physical image.
+proc = subprocess.Popen(["./build/autode", "mcp", "--size", "640x480", "--scale", "2", "--clock", "12:00"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
+rpc("notifications/initialized", notify=True)
+out = text(tool("get_state"))["output"]
+assert (out["width"], out["height"], out["scale"], out["physical_width"]) == (640, 480, 2, 1280), out
+def shot_meta(**args):
+    res = tool("screenshot", **args)
+    assert base64.b64decode(res["content"][0]["data"])[:8] == b"\x89PNG\r\n\x1a\n"
+    return json.loads(res["content"][1]["text"].split(" (")[0])
+m = shot_meta()
+assert (m["width"], m["height"], m["scale"]) == (640, 480, 1), m
+m = shot_meta(scale=1)
+assert (m["width"], m["height"], m["scale"]) == (1280, 960, 2), m
+print("ok: scale 2 screenshots (default logical 640x480, scale=1 physical 1280x960)")
+proc.stdin.close()
+proc.wait(timeout=5)
+
 # The ready line gains xdisplay= with --xwayland; the control path must still parse.
 import shutil
 if shutil.which("Xwayland"):

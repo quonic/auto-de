@@ -8,11 +8,13 @@ import "core:strings"
 import "autode:server"
 
 USAGE :: `usage:
-  autode run [--size WxH] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--debug] [--quiet] [-- command args...]
+  autode run [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--debug] [--quiet] [-- command args...]
       Start a session (headless by default). Prints "AUTODE_READY display=... control=..." when ready.
+      --scale N       output scale 1 to 4 (integer): apps render N times larger in physical
+                      pixels; --size, the window manager and the control API stay logical
       --nested        also show the session in a window on your desktop (view only)
       --interactive   like --nested, and forward your mouse/keyboard into the session
-      --config FILE   INI file with [session] clock=/xwayland= and [app.*] name=/exec= start menu entries
+      --config FILE   INI file with [session] clock=/xwayland=/scale= and [app.*] name=/exec= start menu entries
       --clock HH:MM   freeze the taskbar clock (for deterministic screenshots)
       --isolate-home  launch apps with a fresh empty HOME (no personal settings/data)
       --xwayland      run X11 apps through Xwayland (started on the first X connection);
@@ -20,7 +22,7 @@ USAGE :: `usage:
   autode ctl [--socket PATH] [--out FILE] <method> [{json params} | key=value ...]
       Send one control request and print the JSON response.
       --out FILE writes a screenshot's PNG to FILE instead of printing base64.
-  autode mcp [--attach CTL_SOCKET] [--size WxH] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested] [--xwayland]
+  autode mcp [--attach CTL_SOCKET] [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested] [--xwayland]
       MCP server on stdio for AI agents. Starts its own headless session unless --attach is given.
 `
 
@@ -74,10 +76,17 @@ cmd_run :: proc(args: []string) -> int {
 			opts.clock = args[i]
 		case a == "--config" && i + 1 < len(args):
 			i += 1
-			cfg, ok := server.load_config(args[i])
+			cfg, ok, err := server.load_config(args[i])
+			if err != "" {
+				fmt.eprintfln("config %q: %s", args[i], err)
+				return 2
+			}
 			if !ok {
 				fmt.eprintfln("cannot read config %q", args[i])
 				return 2
+			}
+			if opts.scale120 == 0 {
+				opts.scale120 = cfg.scale120
 			}
 			config_loaded = true
 			opts.apps = cfg.apps[:]
@@ -85,6 +94,14 @@ cmd_run :: proc(args: []string) -> int {
 				opts.clock = cfg.clock
 			}
 			opts.xwayland = opts.xwayland || cfg.xwayland
+		case a == "--scale" && i + 1 < len(args):
+			i += 1
+			s, err := server.parse_scale(args[i])
+			if err != "" {
+				fmt.eprintln(err)
+				return 2
+			}
+			opts.scale120 = s
 		case a == "--size" && i + 1 < len(args):
 			i += 1
 			w, h, ok := parse_size(args[i])

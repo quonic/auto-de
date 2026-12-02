@@ -38,6 +38,7 @@ Surface :: struct {
 	p_xwl_serial: u64,
 	xwl_window:   ^X11_Window, // the paired X window (role Xwayland), nil until paired
 	stack:        [dynamic]^Surface, // self + subsurfaces, bottom to top (empty = no children)
+	entered:      bool, // wl_surface.enter was sent (see surface_enter_output)
 
 	// buffer scale and viewport (pending -> current on commit)
 	p_scale:      int,
