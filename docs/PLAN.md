@@ -1,8 +1,8 @@
 # Auto DE — Project Plan
 
-> Status (2026-12-02): milestones 1–9 implemented, including Xwayland
-> ([Milestone 9](#milestone-9-xwayland)). HiDPI is planned as
-> [Milestone 10](#milestone-10-hidpi). See README.md and docs/COMPATIBILITY.md.
+> Status (2026-12-02): milestones 1–10 implemented, including Xwayland
+> ([Milestone 9](#milestone-9-xwayland)) and HiDPI with integer and fractional output scale
+> ([Milestone 10](#milestone-10-hidpi)). See README.md and docs/COMPATIBILITY.md.
 
 ## Context
 
@@ -95,7 +95,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 - xdg-shell: wm_base ping/pong, toplevel configure/ack, min/max size, maximize/minimize/fullscreen requests, popups with a simplified positioner (anchor/gravity plus flip/slide constraint adjustment inside the output), popup grabs.
 - xdg-decoration: prefer server-side, so we draw Win95-style frames. Apps with their own decorations (GTK) still get a taskbar entry, focus, and a thin focus frame.
 - wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop in a basic form.
-- Output: one fixed-size wl_output, scale 1, 60 Hz. (Milestone 10 adds integer and fractional scale.)
+- Output: one fixed-size wl_output, 60 Hz. Scale 1 to 4, integer or fractional (Milestone 10).
 
 **Input**
 - No libinput. All input is either injected by automation or forwarded from the host (nested mode).
@@ -864,14 +864,38 @@ Notes on what was built:
 
 #### 10.7 Compatibility and docs
 
-- [ ] Compatibility matrix at 2 and 1.5: gtk3-demo (integer, reduced at 1.5), gtk4-demo
+- [x] Compatibility matrix at 2 and 1.5: gtk3-demo (integer, reduced at 1.5), gtk4-demo
       (fractional), a Qt6 app (fractional), Chromium/Electron, Firefox, foot or alacritty,
       kitty; X apps magnified and native. Check text sharpness, click positions and popup
       positions.
-- [ ] COMPATIBILITY.md: a HiDPI section with rows and known limitations (below).
-- [ ] README (a scale-2 screenshot), USAGE.md (a HiDPI testing workflow), CONTROL.md,
+- [x] COMPATIBILITY.md: a HiDPI section with rows and known limitations (below).
+- [x] README (a scale-2 screenshot), USAGE.md (a HiDPI testing workflow), CONTROL.md,
       `.claude/skills/autode/SKILL.md`, `MCP_INSTRUCTIONS`, and remove HiDPI from "Planned for
       later" in AGENTS.md.
+
+Notes on what was built:
+
+- Matrix (COMPATIBILITY.md, "HiDPI"): gtk3-demo, adwaita-1-demo (GTK 4.24; gtk4-demo is not
+  installed on the test machine), KWrite, Chromium 158, Visual Studio Code (Electron), Firefox
+  161, Alacritty, kitty, and KCalc, gtk3-demo and xterm on X11 in both modes. foot is not
+  installed. Every Wayland app that supports fractional scaling (GTK 4, Qt 6, Chromium,
+  Electron, Firefox, Alacritty, kitty) renders a buffer of exactly `phys_size` with a viewport
+  and is copied 1:1 at 1.5 and 2; GTK 3 uses buffer scale 2 and is reduced at 1.5. Clicks at
+  logical positions and menus or popups were correct in every app at both scales. `set_scale`
+  2 → 1.5 → 1 redraws GTK 4 and Qt 6 at once with the new buffer sizes.
+- Found and fixed (separate commit): `wl_surface.set_input_region` was ignored. Firefox 161
+  gives its content subsurface an empty input region, so no click reached Firefox at any scale.
+  Input regions now take part in hit testing (`surface_accepts_input`); `test_client
+  --subsurface` and the subsurface integration test check an empty region and an add/subtract
+  region.
+- Found, not fixed (not HiDPI): GTK 4's default Vulkan renderer allocates linear dmabufs that
+  amdgpu does not let the CPU map (`mmap` `EPERM`), so autode disconnects the client; GTK 4 apps
+  run with `GSK_RENDERER=ngl` (documented). Chromium's `<select>` fade-in sometimes stopped
+  half-transparent until the next pointer motion at 1.5 (2 of 3 tries; frame callbacks were
+  sent). VS Code opens a window of the full screen size, and its menu bar needs a hover before
+  the click (also at scale 1).
+- `tools/readme_images.sh hidpi` makes `docs/images/hidpi.png` (a 960x540 session at scale 2,
+  saved at 1920x1080) for the README.
 
 ### Known limitations to document
 

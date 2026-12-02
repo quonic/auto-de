@@ -31,6 +31,10 @@ JSON socket, or from an AI agent through its built-in MCP server.
 - **Structured state.** `get_state` returns every window (id, title, app id, pid, geometry,
   focus) and every desktop widget with a stable id, so tests click `window.3.close`, not
   pixel coordinates.
+- **HiDPI.** `--scale 2` or a fractional `--scale 1.5` runs apps as on a HiDPI screen
+  (`wp_fractional_scale_v1`, `xdg_output`), and `set_scale` changes the scale while apps run.
+  Scripts keep their logical coordinates; screenshots have the physical pixels, so tests see
+  blurry text, wrong sizes and wrong click positions.
 - **Built-in waits.** `wait_for_window`, `wait_for_idle` (ignores blinking carets),
   `wait_for_change` and `wait_for_stable` replace `sleep` in your tests.
 - **AI-agent ready.** `autode mcp` is an MCP stdio server that starts its own session. Add it
@@ -52,6 +56,12 @@ Every widget on the desktop has a stable id and bounds in `get_state`. Pass the 
 instead of coordinates:
 
 <img src="docs/images/elements.png" alt="A desktop screenshot with every element outlined and labeled with its id: window.1.titlebar, window.1.minimize, window.1.maximize, window.1.close, window.1.frame, startmenu.item.0 to 3, taskbar.start, taskbar.window.1, taskbar and taskbar.clock." width="900">
+
+The desktop at `--size 960x540 --scale 2`: the screenshot is 1920x1080. GTK and kitty
+render at scale 2 and are copied 1:1, the Windows 95 desktop is pixel-doubled, and
+`get_state` still reports the logical size:
+
+<img src="docs/images/hidpi.png" alt="A 1920x1080 screenshot of a session at output scale 2: gtk3-demo and a kitty terminal with sharp text next to the pixel-doubled taskbar and title bar. The terminal shows get_state output with width 960, height 540 and scale 2.0." width="900">
 
 ## Quick start
 
@@ -96,9 +106,9 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 
 | Document | Contents |
 |----------|----------|
-| [Usage guide](docs/USAGE.md) | Sessions, scripting, targeting, waiting, configuration, recording, MCP, CI |
+| [Usage guide](docs/USAGE.md) | Sessions, scripting, targeting, waiting, configuration, HiDPI, recording, MCP, CI |
 | [Control API reference](docs/CONTROL.md) | Every control method, its parameters and reply; key names; element ids; MCP tools |
-| [Compatibility](docs/COMPATIBILITY.md) | Tested apps and known limitations |
+| [Compatibility](docs/COMPATIBILITY.md) | Tested apps (also at HiDPI scales) and known limitations |
 | [Design and architecture](docs/PLAN.md) | How it is built and why |
 | [AGENTS.md](AGENTS.md) | Contributor guide: layout, constraints, build and test |
 
@@ -106,7 +116,8 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 
 All milestones in the [plan](docs/PLAN.md) are implemented: the Wayland core, xdg-shell, the
 desktop shell, input, the control socket, MCP, recording, the nested backend, GPU clients and
-X11 apps through Xwayland. Not supported yet: multiple outputs, HiDPI and input methods. See
+X11 apps through Xwayland, and HiDPI (integer and fractional output scale). Not supported
+yet: multiple outputs and input methods. See
 [known limitations](docs/COMPATIBILITY.md#known-limitations).
 
 ## Contributing

@@ -19,7 +19,8 @@ MCP_INSTRUCTIONS :: `Auto DE is a virtual Wayland desktop (classic Windows-95-li
 Workflow: launch_app -> wait_for_window -> screenshot / get_state -> click / type_text / press_key -> wait_for_idle or wait_for_change -> screenshot.
 Coordinates are logical screen pixels (origin top-left), the same at every output scale. A screenshot's "scale" is image pixels per
 logical pixel: screen x = x + image_x / scale. At an output scale above 1 (get_state.output.scale, a HiDPI session, may be fractional such as 1.5) screenshots are
-reduced to the logical size by default (scale 1); pass scale=1 for the full physical image (scale is then the output scale).
+reduced to the logical size by default (scale 1); pass scale=1 for the full physical image (scale is then the output scale), and use it
+(with window_id or region) to judge whether text is sharp, because the reduced image hides blur.
 set_scale changes the output scale while apps run (to test how an app handles a scale change); window positions and sizes stay the same.
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
