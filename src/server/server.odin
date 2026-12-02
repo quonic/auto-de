@@ -418,6 +418,7 @@ register_globals :: proc() {
 	add_global(&wl.wp_viewporter_interface, 1, bind_viewporter)
 	add_global(&wl.wp_single_pixel_buffer_manager_v1_interface, 1, bind_single_pixel)
 	add_global(&wl.wp_cursor_shape_manager_v1_interface, 1, bind_cursor_shape)
+	add_global(&wl.zxdg_output_manager_v1_interface, 3, bind_xdg_output_manager)
 	if dmabuf_init() {
 		add_global(&wl.zwp_linux_dmabuf_v1_interface, 4, bind_dmabuf)
 	}
@@ -473,6 +474,7 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 				break
 			}
 		}
+		xdg_output_forget_output(obj)
 	}
 	append(&srv.outputs, obj)
 	// The size in mm is that of a 96 dpi logical screen (mm = px * 25.4 / 96): a HiDPI

@@ -43,4 +43,6 @@ all_interfaces := []^Interface{
 	&wp_single_pixel_buffer_manager_v1_interface,
 	&xwayland_shell_v1_interface,
 	&xwayland_surface_v1_interface,
+	&zxdg_output_manager_v1_interface,
+	&zxdg_output_v1_interface,
 }

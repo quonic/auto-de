@@ -208,12 +208,13 @@ An app that ignores the scale is magnified (pixel-doubled), and so is the deskto
 - **Coordinates stay logical.** `--size`, `get_state` (windows, elements, pointer), `mouse_*`,
   `region`, `move` and `resize` have the values they have at scale 1, so scripts written at
   scale 1 keep working. `get_state.output` adds `scale`, `physical_width` and
-  `physical_height`.
+  `physical_height`. `xdg_output` gives apps the logical size (960x540) and position (0, 0).
 - **Images are physical.** A full screenshot here is 1920x1080, with reply `scale` 2. Use
   `screen_x = x + image_x / scale` as always. `scale=0.5` (or `logical=true`) reduces it to
   the logical size with an area average. The MCP `screenshot` tool returns the logical size by
   default. Recordings have the physical size; `record_start` replies with `scale`.
-- **X11 apps** see a scale-1 screen of the logical size and are magnified.
+- **X11 apps** see a scale-1 screen of the logical size and are magnified. The X root,
+  RandR and X event coordinates are logical, the same values as in the control API.
 - Launched apps do not inherit the host's `GDK_SCALE`, `GDK_DPI_SCALE`, `QT_SCALE_FACTOR`,
   `QT_SCREEN_SCALE_FACTORS`, `QT_AUTO_SCREEN_SCALE_FACTOR` or `ELM_SCALE`. Set them with
   `launch {env}` to test them.

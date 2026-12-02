@@ -27,6 +27,7 @@
 //                        "clipboard: <text>" (newline as \n, backslash as \\), or
 //                        "clipboard: <none>" without an owner
 //
+// The first line is "screen W H", the size of the X root window.
 // Key lines print the evdev code first (X keycode - 8), so tests can share
 // patterns such as 'key 30 pressed' with test_client.
 package x11_client
@@ -165,6 +166,8 @@ on_setup :: proc(conn: ^x11.Connection, ok: bool) {
 	if app.screen == nil {
 		die("no screen")
 	}
+	// The root size: logical at any output scale, unless X native mode (HiDPI 10.6).
+	emit("screen %d %d", app.screen.width, app.screen.height)
 	app.depth = app.screen.root_depth
 	bpp: u8
 	for f in conn.setup.formats {

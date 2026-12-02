@@ -616,6 +616,59 @@ PY
 	wait "$SERVER_PID" || fail "server exit status (managed X windows)"
 	SERVER_PID=
 
+	echo "test: X windows at output scale 2 (logical X screen, magnified)"
+	"$AUTODE" run --size 640x480 --scale 2 --clock 12:00 --quiet --xwayland > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	XN=$(grep -o 'xdisplay=:[0-9]*' "$WORK/server.out" | cut -d: -f2)
+	XA=$(ctl launch "{\"command\":[\"$X11CLIENT\"],\"x11\":true}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Auto DE X11 Client" match=exact timeout_ms=10000 >/dev/null || fail "X window at scale 2"
+	# Xwayland sizes its root from xdg_output (logical) and its scale-1 wl_output.
+	wait_output "$XA" 'screen 640 480' || fail "X root is not the logical size at scale 2"
+	wait_output "$XA" 'drawn 320 240' || fail "X client did not draw at scale 2"
+	wait_output "$XA" 'configure 320 240 20 39 synthetic' || fail "X window position at scale 2 is not logical"
+	state_is "win(1)['content'] == {'x': 20, 'y': 39, 'width': 320, 'height': 240} and (win(1)['x'], win(1)['y']) == (16, 16)" \
+		|| fail "X window geometry at scale 2 is not logical"
+	if command -v xrandr >/dev/null; then
+		DISPLAY=:$XN xrandr 2>/dev/null | grep -q 'current 640 x 480' || fail "RandR screen at scale 2 is not logical"
+		DISPLAY=:$XN xrandr 2>/dev/null | grep -q '^AUTODE-1 connected 640x480+0+0' || fail "RandR output at scale 2 is not logical"
+	fi
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null || fail "wait_for_idle (X11, scale 2)"
+	check_golden scale2_x11_window   # the 320x240 X buffer pixel-doubled to 640x480
+	ctl mouse_click x=100 y=100 >/dev/null   # content starts at (20,39)
+	ctl type_text text='A' >/dev/null
+	for expect in 'button 1 pressed 80 61' 'button 1 released 80 61' 'key 30 pressed keycode 38 state 1'; do
+		wait_output "$XA" "$expect" || fail "X client at scale 2 did not receive: $expect"
+	done
+	ctl move window_id=1 x=100 y=50 >/dev/null
+	wait_output "$XA" 'configure 320 240 104 73 synthetic' || fail "move at scale 2 did not reach the X client"
+	ctl close window_id=1 >/dev/null
+	wait_output "$XA" 'close' || fail "X client at scale 2 did not close"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+
+	XM=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--drag-move\",\"--title\",\"Mover\",\"--size\",\"160x120\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	MOVER=$(ctl wait_for_window title=Mover timeout_ms=5000) || fail "drag-move window at scale 2"
+	read -r MX MY < <(python3 -I -c "import json,sys; c=json.loads(sys.argv[1])['content']; print(c['x'], c['y'])" "$MOVER")
+	ctl mouse_drag x1=$((MX + 50)) y1=$((MY + 50)) x2=$((MX + 150)) y2=$((MY + 80)) >/dev/null
+	wait_output "$XM" "moveresize $((MX + 50)) $((MY + 50))" || fail "_NET_WM_MOVERESIZE at scale 2 not sent at the logical root position"
+	state_is "[w for w in d['windows'] if w['title'] == 'Mover'][0]['content'] == {'x': $((MX + 100)), 'y': $((MY + 30)), 'width': 160, 'height': 120}" \
+		|| fail "_NET_WM_MOVERESIZE at scale 2 did not move the window by the logical distance"
+	ctl close window_id="$(python3 -I -c "import json,sys; print(json.loads(sys.argv[1])['id'])" "$MOVER")" >/dev/null
+	wait_output "$XM" 'close' || fail "drag-move client at scale 2 did not close"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+
+	# Override-redirect popup at the X root position (300,400): the same logical screen point.
+	XO=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Menu Owner\",\"--size\",\"160x120\",\"--override-redirect\",\"300,400\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Menu Owner" timeout_ms=5000 >/dev/null || fail "override-redirect owner at scale 2"
+	wait_output "$XO" 'popup_drawn 120 80' || fail "override-redirect popup at scale 2 not drawn"
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+	check_golden scale2_x11_override_redirect
+	ctl mouse_click x=320 y=420 >/dev/null
+	wait_output "$XO" 'popup_button 1 pressed 20 20' || fail "click at scale 2 did not reach the override-redirect window at its logical position"
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status (X at scale 2)"
+	SERVER_PID=
+
 	echo "test: Xwayland that fails to start"
 	mkdir -p "$WORK/fakebin"
 	printf '#!/bin/sh\nexit 1\n' > "$WORK/fakebin/Xwayland"
