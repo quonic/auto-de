@@ -797,6 +797,8 @@ PY
 	XN=$(grep -o 'xdisplay=:[0-9]*' "$WORK/server.out" | cut -d: -f2)
 	XA=$(ctl launch "{\"command\":[\"$X11CLIENT\"],\"x11\":true}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
 	ctl wait_for_window title="Auto DE X11 Client" match=exact timeout_ms=10000 >/dev/null || fail "X window at scale 2"
+	state_is "d['xwayland']['mode'] == 'magnified'" || fail "get_state.xwayland.mode is not magnified"
+	wait_output "$XA" 'xft_dpi none' || fail "Xft.dpi set in magnified mode"
 	# Xwayland sizes its root from xdg_output (logical) and its scale-1 wl_output.
 	wait_output "$XA" 'screen 640 480' || fail "X root is not the logical size at scale 2"
 	wait_output "$XA" 'drawn 320 240' || fail "X client did not draw at scale 2"
@@ -842,6 +844,122 @@ PY
 	ctl quit >/dev/null
 	wait "$SERVER_PID" || fail "server exit status (X at scale 2)"
 	SERVER_PID=
+
+	echo "test: X native mode at output scale 2 (physical X screen, 1:1)"
+	"$AUTODE" run --size 640x480 --scale 2 --clock 12:00 --quiet --xwayland-native > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	XN=$(grep -o 'xdisplay=:[0-9]*' "$WORK/server.out" | cut -d: -f2)
+	state_is "d['xwayland']['mode'] == 'native'" || fail "get_state.xwayland.mode is not native"
+	# 640x480 X pixels: 320x240 logical, the same frame as the magnified test.
+	XA=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--size\",\"640x480\",\"--checker\"],\"x11\":true}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Auto DE X11 Client" match=exact timeout_ms=10000 >/dev/null || fail "X window in native mode at scale 2"
+	wait_output "$XA" 'screen 1280 960' || fail "X root is not physical in native mode at scale 2"
+	wait_output "$XA" 'xft_dpi 192' || fail "Xft.dpi is not 192 in native mode at scale 2"
+	wait_output "$XA" 'drawn 640 480' || fail "X client did not draw in native mode at scale 2"
+	wait_output "$XA" 'configure 640 480 40 78 synthetic' || fail "X window position in native mode at scale 2 is not physical"
+	state_is "win(1)['content'] == {'x': 20, 'y': 39, 'width': 320, 'height': 240} and (win(1)['x'], win(1)['y']) == (16, 16)" \
+		|| fail "X window geometry in native mode at scale 2 is not logical"
+	if command -v xrandr >/dev/null; then
+		DISPLAY=:$XN xrandr 2>/dev/null | grep -q 'current 1280 x 960' || fail "RandR screen in native mode is not physical"
+		DISPLAY=:$XN xrandr 2>/dev/null | grep -q '^AUTODE-1 connected 1280x960+0+0' || fail "RandR output in native mode is not physical"
+	fi
+	if command -v xprop >/dev/null; then
+		XID=$(DISPLAY=:$XN xprop -root _NET_ACTIVE_WINDOW | grep -o '0x[0-9a-f]*')
+		DISPLAY=:$XN xprop -id "$XID" _NET_FRAME_EXTENTS | grep -q '= 8, 8, 46, 8$' || fail "_NET_FRAME_EXTENTS in native mode are not physical"
+	fi
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null || fail "wait_for_idle (X native, scale 2)"
+	check_golden native2_x11_window   # the 640x480 X buffer copied 1:1 (1-pixel checkerboard)
+	OUT=$(ctl set_scale scale=1.5 2>&1) && fail "set_scale should be refused in X native mode"
+	grep -q 'cannot change scale in X native mode' <<< "$OUT" || fail "set_scale in X native mode error: $OUT"
+	ctl set_scale scale=2 >/dev/null || fail "set_scale to the current scale should be a no-op in X native mode"
+	ctl mouse_click x=100 y=100 >/dev/null   # content starts at (20,39): X (40,78)
+	ctl type_text text='A' >/dev/null
+	for expect in 'button 1 pressed 160 122' 'button 1 released 160 122' 'key 30 pressed keycode 38 state 1'; do
+		wait_output "$XA" "$expect" || fail "X client in native mode at scale 2 did not receive: $expect"
+	done
+	ctl move window_id=1 x=100 y=50 >/dev/null
+	wait_output "$XA" 'configure 640 480 208 146 synthetic' || fail "move in native mode at scale 2 did not reach the X client"
+	ctl resize window_id=1 width=200 height=150 >/dev/null
+	wait_output "$XA" 'drawn 400 300' || fail "resize in native mode at scale 2 is not physical"
+	state_is "win(1)['content'] == {'x': 104, 'y': 73, 'width': 200, 'height': 150}" || fail "X window size after resize in native mode"
+	ctl close window_id=1 >/dev/null
+	wait_output "$XA" 'close' || fail "X client in native mode at scale 2 did not close"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+
+	XM=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--drag-move\",\"--title\",\"Mover\",\"--size\",\"320x240\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	MOVER=$(ctl wait_for_window title=Mover timeout_ms=5000) || fail "drag-move window in native mode"
+	read -r MX MY < <(python3 -I -c "import json,sys; c=json.loads(sys.argv[1])['content']; print(c['x'], c['y'])" "$MOVER")
+	ctl mouse_drag x1=$((MX + 50)) y1=$((MY + 50)) x2=$((MX + 150)) y2=$((MY + 80)) >/dev/null
+	wait_output "$XM" "moveresize $((2 * (MX + 50))) $((2 * (MY + 50)))" || fail "_NET_WM_MOVERESIZE in native mode not sent at the physical root position"
+	state_is "[w for w in d['windows'] if w['title'] == 'Mover'][0]['content'] == {'x': $((MX + 100)), 'y': $((MY + 30)), 'width': 160, 'height': 120}" \
+		|| fail "_NET_WM_MOVERESIZE in native mode did not move the window by the logical distance"
+	ctl close window_id="$(python3 -I -c "import json,sys; print(json.loads(sys.argv[1])['id'])" "$MOVER")" >/dev/null
+	wait_output "$XM" 'close' || fail "drag-move client in native mode did not close"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+
+	# Override-redirect popup at the X root position (600,800): logical (300,400).
+	XO=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Menu Owner\",\"--size\",\"320x240\",\"--override-redirect\",\"600,800\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Menu Owner" timeout_ms=5000 >/dev/null || fail "override-redirect owner in native mode"
+	wait_output "$XO" 'popup_drawn 120 80' || fail "override-redirect popup in native mode not drawn"
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+	check_golden native2_x11_override_redirect
+	ctl mouse_click x=320 y=420 >/dev/null
+	wait_output "$XO" 'popup_button 1 pressed 40 40' || fail "click in native mode did not reach the override-redirect window at physical (40,40)"
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status (X native at scale 2)"
+	SERVER_PID=
+
+	echo "test: X native mode at output scale 1.5 (config xwayland_scale = native)"
+	printf '[session]\nxwayland_scale = native\n' > "$WORK/native.ini"
+	"$AUTODE" run --size 640x480 --scale 1.5 --clock 12:00 --quiet --config "$WORK/native.ini" > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	grep -q 'xdisplay=:' "$WORK/server.out" || fail "xwayland_scale = native does not turn on Xwayland"
+	state_is "d['xwayland']['mode'] == 'native'" || fail "get_state.xwayland.mode is not native (config)"
+	XA=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--size\",\"480x360\",\"--checker\",\"--min-size\",\"300x210\"],\"x11\":true}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Auto DE X11 Client" match=exact timeout_ms=10000 >/dev/null || fail "X window in native mode at scale 1.5"
+	wait_output "$XA" 'screen 960 720' || fail "X root is not physical in native mode at scale 1.5"
+	wait_output "$XA" 'xft_dpi 144' || fail "Xft.dpi is not 144 in native mode at scale 1.5"
+	# Content (20,39) is X (30,59): phys(39) = 58.5 rounded half up.
+	wait_output "$XA" 'configure 480 360 30 59 synthetic' || fail "X window position in native mode at scale 1.5 is not physical"
+	state_is "win(1)['content'] == {'x': 20, 'y': 39, 'width': 320, 'height': 240}" || fail "X window geometry in native mode at scale 1.5 is not logical"
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null || fail "wait_for_idle (X native, scale 1.5)"
+	check_golden native15_x11_window   # the 480x360 X buffer copied 1:1
+	ctl mouse_click x=100 y=100 >/dev/null   # X (150,150) - (30,59)
+	wait_output "$XA" 'button 1 pressed 120 91' || fail "click in native mode at scale 1.5 is not at the physical X position"
+	ctl resize window_id=1 width=201 height=151 >/dev/null
+	wait_output "$XA" 'drawn 302 227' || fail "resize in native mode at scale 1.5 is not phys of the logical size"
+	state_is "win(1)['content']['width'] == 201 and win(1)['content']['height'] == 151" || fail "logical size after resize at scale 1.5"
+	# Min size 300x210 X pixels = 200x140 logical: a frame drag cannot go below it.
+	read -r FX FY FW FH < <(ctl get_state | python3 -I -c "import json,sys; w=json.load(sys.stdin)['windows'][0]; print(w['x'], w['y'], w['width'], w['height'])")
+	ctl mouse_drag x1=$((FX + FW - 2)) y1=$((FY + FH - 2)) x2=$((FX + 20)) y2=$((FY + 20)) >/dev/null
+	wait_output "$XA" 'drawn 300 210' || fail "WM_NORMAL_HINTS min size in native mode at scale 1.5"
+	state_is "win(1)['content']['width'] == 200 and win(1)['content']['height'] == 140" || fail "logical min size at scale 1.5"
+	ctl close window_id=1 >/dev/null
+	wait_output "$XA" 'close' || fail "X client in native mode at scale 1.5 did not close"
+	for _ in $(seq 30); do state_is "len(d['windows']) == 0" && break; sleep 0.1; done
+
+	# A size that no logical size maps to (481 X pixels) becomes phys of the next one
+	# (321 logical = 482), and a popup at an X position between two logical pixels
+	# (301) is still drawn at exactly that physical position.
+	XO=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--title\",\"Menu Owner\",\"--size\",\"481x361\",\"--override-redirect\",\"301,400\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title="Menu Owner" timeout_ms=5000 >/dev/null || fail "override-redirect owner at scale 1.5"
+	wait_output "$XO" 'configure 482 362 66 95 synthetic' || fail "odd X size in native mode at scale 1.5 not rounded to a logical size"
+	state_is "win(2)['content'] == {'x': 44, 'y': 63, 'width': 321, 'height': 241}" || fail "logical size of an odd X size at scale 1.5"
+	wait_output "$XO" 'popup_drawn 120 80' || fail "override-redirect popup at scale 1.5 not drawn"
+	ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+	check_golden native15_x11_override_redirect
+	# Below the owner window (X y 95 to 457), which X stacks above the popup once focused.
+	ctl mouse_click x=220 y=314 >/dev/null   # X (330,471) - (301,400)
+	wait_output "$XO" 'popup_button 1 pressed 29 71' || fail "click at scale 1.5 did not reach the override-redirect window at physical (29,50)"
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status (X native at scale 1.5)"
+	SERVER_PID=
+
+	printf '[session]\nxwayland_scale = sharp\n' > "$WORK/bad.ini"
+	BAD=$("$AUTODE" run --config "$WORK/bad.ini" 2>&1) && fail "invalid xwayland_scale accepted"
+	grep -q 'xwayland_scale must be native or magnified' <<< "$BAD" || fail "no error for an invalid xwayland_scale"
 
 	echo "test: Xwayland that fails to start"
 	mkdir -p "$WORK/fakebin"

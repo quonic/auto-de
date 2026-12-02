@@ -143,3 +143,15 @@ scale_parsing :: proc(t: ^testing.T) {
 		testing.expectf(t, err != "", "parse_scale(%q) must fail", bad)
 	}
 }
+
+// X native mode: Xft.dpi in RESOURCE_MANAGER replaces an existing value and keeps the rest.
+@(test)
+xft_dpi_merge :: proc(t: ^testing.T) {
+	r := server.xft_dpi_resources("", 192, context.temp_allocator)
+	testing.expect_value(t, r, "Xft.dpi:\t192\n")
+	r = server.xft_dpi_resources("Xft.dpi: 96\nXcursor.size:\t24\n", 144, context.temp_allocator)
+	testing.expect_value(t, r, "Xcursor.size:\t24\nXft.dpi:\t144\n")
+	r = server.xft_dpi_resources("*foreground: black\n  Xft.dpi :120", 144, context.temp_allocator)
+	testing.expect_value(t, r, "*foreground: black\nXft.dpi:\t144\n")
+	free_all(context.temp_allocator)
+}

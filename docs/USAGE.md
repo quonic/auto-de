@@ -37,6 +37,7 @@ display `autode-N`, and scripts connect to the control socket
 | `--nested` | Also show the session in a window on your desktop (view only) |
 | `--interactive` | Like `--nested`, and forward your mouse and keyboard into the session |
 | `--xwayland` | Run X11 apps through Xwayland (see [X11 apps](#x11-apps-xwayland)) |
+| `--xwayland-native` | `--xwayland` in X native mode: at a scale above 1, X apps render at the physical size (see [HiDPI](#x11-apps-at-a-scale-above-1)) |
 | `--quiet` | Do not echo the output of launched apps to the terminal |
 | `--debug` | Log all Wayland protocol traffic on stderr |
 | `-- command args...` | Launch this app when the session starts |
@@ -178,6 +179,7 @@ autode ctl launch '{"command":["./myapp"],"cwd":"/src/myapp","env":{"MYAPP_DEBUG
 [session]
 clock = 12:00              ; freeze the clock for deterministic screenshots
 xwayland = on              ; like --xwayland
+xwayland_scale = native    ; like --xwayland-native ("magnified" is the default)
 scale = 2                  ; like --scale
 
 [app.1-terminal]           ; Start menu entries, sorted by section name
@@ -213,8 +215,8 @@ An app that ignores the scale is magnified (pixel-doubled), and so is the deskto
   `screen_x = x + image_x / scale` as always. `scale=0.5` (or `logical=true`) reduces it to
   the logical size with an area average. The MCP `screenshot` tool returns the logical size by
   default. Recordings have the physical size; `record_start` replies with `scale`.
-- **X11 apps** see a scale-1 screen of the logical size and are magnified. The X root,
-  RandR and X event coordinates are logical, the same values as in the control API.
+- **X11 apps** see a scale-1 screen of the logical size and are magnified, unless the session
+  runs in X native mode (see [below](#x11-apps-at-a-scale-above-1)).
 - Launched apps do not inherit the host's `GDK_SCALE`, `GDK_DPI_SCALE`, `QT_SCALE_FACTOR`,
   `QT_SCREEN_SCALE_FACTORS`, `QT_AUTO_SCREEN_SCALE_FACTOR` or `ELM_SCALE`. Set them with
   `launch {env}` to test them.
@@ -252,7 +254,30 @@ Apps get the new `wl_output` mode and scale, `xdg_output`, `preferred_buffer_sca
 new scale. Windows keep their logical positions and sizes, so element ids and coordinates do
 not change; screenshots get the new physical size. A `wait_for_change` that is running fires,
 because every pixel changes. A `--nested` window keeps its logical size. `set_scale` is refused
-while a recording runs (`cannot change scale while recording`).
+while a recording runs (`cannot change scale while recording`) and in X native mode
+(`cannot change scale in X native mode`, see below).
+
+### X11 apps at a scale above 1
+
+X11 has no output scale. autode has two modes for X apps, chosen when the session starts
+(`get_state.xwayland.mode`):
+
+- **Magnified** (the default). Xwayland sees a scale-1 screen of the logical size. X apps
+  render as at scale 1 and are magnified (pixelated at 2, uneven at 1.5). The X root, RandR
+  and X event coordinates are logical, the same values as in the control API.
+- **Native** (`--xwayland-native` or `[session] xwayland_scale = native`; it turns on
+  Xwayland too). Xwayland sees a scale-1 screen of the *physical* size (1920x1080 for
+  `--size 960x540 --scale 2`), and autode sets `Xft.dpi` to 96 × scale (192 here) in the
+  root window's `RESOURCE_MANAGER`. Apps that read `Xft.dpi` (Qt, GTK fonts, Xft fonts in
+  xterm) render large and sharp: X buffers are copied 1:1. Apps that ignore it render small.
+  X coordinates (root, RandR, events, `WM_NORMAL_HINTS`, `_NET_FRAME_EXTENTS`) are physical;
+  the control API stays logical: a window of 640x480 X pixels at scale 2 is 320x240 in
+  `get_state`. At a fractional scale an X size that no logical size maps to is changed to the
+  next one that does (481 X pixels at 1.5 become 482, logical 321). At scale 1 native mode
+  changes nothing.
+
+GTK 3 on X11 takes only its font size from `Xft.dpi`; launch it with
+`"env": {"GDK_SCALE": "2", "GDK_DPI_SCALE": "0.5"}` at scale 2 for full-size widgets.
 
 ## X11 apps (Xwayland)
 
@@ -283,7 +308,8 @@ autode ctl wait_for_window app_id=XTerm
   Wayland window) only closes the menu, as on an X desktop.
 - `close` sends `WM_DELETE_WINDOW`, or disconnects the app when it does not support it.
   `minimize` sets `WM_STATE` to Iconic.
-- `get_state.xwayland` shows `{display, state}`. `state` is `listening` (not started),
+- `get_state.xwayland` shows `{display, state, mode}`. `mode` is `magnified` or `native` (see
+  [X11 apps at a scale above 1](#x11-apps-at-a-scale-above-1)). `state` is `listening` (not started),
   `starting`, `ready`, or `failed` (Xwayland exited before it was ready; X clients are then
   refused). If Xwayland dies later, autode listens again and restarts it on the next X client.
 - `--debug` shows Xwayland's own output.
@@ -327,7 +353,8 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 
 `autode mcp` is an MCP server on stdio. It starts its own headless session (and stops it on
 exit), so the agent needs nothing else running. It accepts the session options `--size`,
-`--scale`, `--config`, `--clock`, `--isolate-home`, `--nested` and `--xwayland`. To share a session with a script, start
+`--scale`, `--config`, `--clock`, `--isolate-home`, `--nested`, `--xwayland` and
+`--xwayland-native`. To share a session with a script, start
 `autode run` yourself and pass `--attach <control socket>`.
 
 Each MCP tool call becomes one control request. The tool names and their mapping to control

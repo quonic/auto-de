@@ -81,6 +81,24 @@ phys_rounds_half_up :: proc(t: ^testing.T) {
 	}
 }
 
+// to_logical is the inverse of to_phys (X native mode maps X sizes and positions
+// back with it): exact on the values to_phys gives, and the next one between them.
+@(test)
+logical_inverts_phys :: proc(t: ^testing.T) {
+	for s in ([]int{120, 150, 156, 180, 210, 240, 360, 480}) {
+		for v in -50 ..= 500 {
+			p := render.to_phys(v, s)
+			testing.expectf(t, render.to_logical(p, s) == v, "scale %d: to_logical(to_phys(%d)) = %d", s, v, render.to_logical(p, s))
+			// A physical value between phys(v - 1) and phys(v) maps up to v.
+			for q in render.to_phys(v - 1, s) + 1 ..< p {
+				testing.expectf(t, render.to_logical(q, s) == v, "scale %d: to_logical(%d) = %d, want %d", s, q, render.to_logical(q, s), v)
+			}
+		}
+	}
+	testing.expect_value(t, render.to_logical(481, 180), 321) // X 481 at 1.5 -> logical 321 (X 482)
+	testing.expect_value(t, render.to_logical(-2, 180), -1) // between phys(-2) = -3 and phys(-1) = -1
+}
+
 @(test)
 phys_rects_tile :: proc(t: ^testing.T) {
 	widths := []int{1, 2, 3, 1, 5, 7, 1, 1, 4, 24, 13}

@@ -170,7 +170,7 @@ surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
 			return xw.window.x, xw.window.y, xw.window.mapped
 		}
 		if xw.in_overlays {
-			return xw.x, xw.y, true // override-redirect: its own X position
+			return logical_from_x(xw.x), logical_from_x(xw.y), true // override-redirect: its own X position
 		}
 	}
 	return 0, 0, false
@@ -410,13 +410,16 @@ render_frame :: proc() {
 			shell_draw_frame(cv, w)
 		}
 		s := window_surface(w)
+		if draw_x_native(cv, s) {
+			continue
+		}
 		x, y, _ := surface_screen_pos(s)
 		draw_surface_tree(cv, s, x, y)
 	}
 	shell_draw_taskbar(cv)
 	for o in srv.overlays {
 		s := overlay_surface(o)
-		if s == nil {
+		if s == nil || draw_x_native(cv, s) {
 			continue
 		}
 		x, y, ok := surface_screen_pos(s)

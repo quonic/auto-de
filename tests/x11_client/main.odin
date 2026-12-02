@@ -5,7 +5,7 @@
 //   x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]
 //              [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]
 //              [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]
-//              [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
+//              [--checker] [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
 //   --no-decorations:    _MOTIF_WM_HINTS without decorations
@@ -14,6 +14,8 @@
 //                        (_NET_WM_MOVERESIZE, like a client-side title bar)
 //   --override-redirect: after the main window maps, open a 120x80 override-redirect
 //                        popup at root position X,Y (events printed with a "popup_" prefix)
+//   --checker:           a 16x16 checkerboard of 1-pixel squares in the red quadrant, so
+//                        a screenshot shows whether the window was copied 1:1
 //   --resize-before-map: create the window at 1x1 and resize it right before mapping
 //                        (the order GTK dialogs use)
 //   --popup-menu:        make that popup a menu: _NET_WM_WINDOW_TYPE_POPUP_MENU, a pointer
@@ -27,7 +29,8 @@
 //                        "clipboard: <text>" (newline as \n, backslash as \\), or
 //                        "clipboard: <none>" without an owner
 //
-// The first line is "screen W H", the size of the X root window.
+// The first line is "screen W H", the size of the X root window. The second is
+// "xft_dpi N" (the Xft.dpi line of RESOURCE_MANAGER on the root) or "xft_dpi none".
 // Key lines print the evdev code first (X keycode - 8), so tests can share
 // patterns such as 'key 30 pressed' with test_client.
 package x11_client
@@ -100,6 +103,7 @@ App :: struct {
 	no_decorations: bool,
 	motion:         bool,
 	drag_move:      bool,
+	checker:        bool,
 	mapped_once:    bool,
 	// --override-redirect
 	popup_wanted:   bool,
@@ -194,11 +198,27 @@ on_setup :: proc(conn: ^x11.Connection, ok: bool) {
 	if !found {
 		die("root visual not found")
 	}
+	x11.get_property(conn, app.screen.root, x11.ATOM_RESOURCE_MANAGER, on_resources)
 	names: [len(Atom_Id)]string
 	for id in Atom_Id {
 		names[int(id)] = fmt.tprintf("%v", id)
 	}
 	x11.intern_atoms(conn, names[:], on_atoms)
+}
+
+// Print the Xft.dpi resource (set by autode in X native mode).
+on_resources :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error, data: rawptr) {
+	if err == nil && p.format == 8 {
+		rest := string(p.value)
+		for line in strings.split_lines_iterator(&rest) {
+			key, _, value := strings.partition(line, ":")
+			if strings.trim_space(key) == "Xft.dpi" {
+				emit("xft_dpi %s", strings.trim_space(value))
+				return
+			}
+		}
+	}
+	emit("xft_dpi none")
 }
 
 on_atoms :: proc(conn: ^x11.Connection, atoms: []x11.Atom, err: ^x11.Error, data: rawptr) {
@@ -321,6 +341,9 @@ pixel :: proc(rgb: u32) -> u32 {
 main_color :: proc(x, y, w, h: int) -> u32 {
 	if x < 4 || y < 4 || x >= w - 4 || y >= h - 4 {
 		return 0x000000
+	}
+	if app.checker && x >= w / 4 && x < w / 4 + 16 && y >= 8 && y < 24 {
+		return (x + y) % 2 == 0 ? 0x000000 : 0xffffff
 	}
 	t := x * h / w
 	if abs(y - t) <= 1 || abs(y - (h - 1 - t)) <= 1 {
@@ -710,7 +733,7 @@ latin1 :: proc(s: string, allocator := context.temp_allocator) -> string {
 usage :: proc() -> ! {
 	fmt.eprintln("usage: x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]")
 	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]")
-	fmt.eprintln("                  [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]")
+	fmt.eprintln("                  [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]] [--checker]")
 	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]")
 	os.exit(2)
 }
@@ -771,6 +794,8 @@ main :: proc() {
 			app.motion = true
 		case arg == "--drag-move":
 			app.drag_move = true
+		case arg == "--checker":
+			app.checker = true
 		case arg == "--resize-before-map":
 			app.resize_before_map = true
 		case arg == "--override-redirect" && has_value:

@@ -8,22 +8,25 @@ import "core:strings"
 import "autode:server"
 
 USAGE :: `usage:
-  autode run [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--debug] [--quiet] [-- command args...]
+  autode run [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--xwayland-native] [--debug] [--quiet] [-- command args...]
       Start a session (headless by default). Prints "AUTODE_READY display=... control=..." when ready.
       --scale N       output scale 1 to 4, also fractional (1.25, 1.5; rounded to 1/120): apps
                       render N times larger in physical pixels; --size, the window manager
                       and the control API stay logical
       --nested        also show the session in a window on your desktop (view only)
       --interactive   like --nested, and forward your mouse/keyboard into the session
-      --config FILE   INI file with [session] clock=/xwayland=/scale= and [app.*] name=/exec= start menu entries
+      --config FILE   INI file with [session] clock=/xwayland=/xwayland_scale=/scale= and [app.*] name=/exec= start menu entries
       --clock HH:MM   freeze the taskbar clock (for deterministic screenshots)
       --isolate-home  launch apps with a fresh empty HOME (no personal settings/data)
       --xwayland      run X11 apps through Xwayland (started on the first X connection);
                       apps get DISPLAY, and the ready line adds xdisplay=:N
+      --xwayland-native  --xwayland with X native mode: at a scale above 1, X apps get a
+                      physical X screen and Xft.dpi = 96 x scale and render sharp (apps that
+                      ignore Xft.dpi render small); without it X apps are magnified
   autode ctl [--socket PATH] [--out FILE] <method> [{json params} | key=value ...]
       Send one control request and print the JSON response.
       --out FILE writes a screenshot's PNG to FILE instead of printing base64.
-  autode mcp [--attach CTL_SOCKET] [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested] [--xwayland]
+  autode mcp [--attach CTL_SOCKET] [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested] [--xwayland] [--xwayland-native]
       MCP server on stdio for AI agents. Starts its own headless session unless --attach is given.
 `
 
@@ -67,6 +70,9 @@ cmd_run :: proc(args: []string) -> int {
 			opts.isolate_home = true
 		case a == "--xwayland":
 			opts.xwayland = true
+		case a == "--xwayland-native":
+			opts.xwayland = true
+			opts.xwayland_native = true
 		case a == "--nested":
 			opts.nested = true
 		case a == "--interactive":
@@ -95,6 +101,7 @@ cmd_run :: proc(args: []string) -> int {
 				opts.clock = cfg.clock
 			}
 			opts.xwayland = opts.xwayland || cfg.xwayland
+			opts.xwayland_native = opts.xwayland_native || cfg.xwayland_native
 		case a == "--scale" && i + 1 < len(args):
 			i += 1
 			s, err := server.parse_scale(args[i])

@@ -755,8 +755,8 @@ Notes on what was built:
       Window positions and sizes do not change (they are logical).
 - [x] Nested: make the host buffers again; the host window keeps its logical size.
 - [x] Refused while a recording runs (`cannot change scale while recording`): the frame
-      size of the video cannot change. In X native mode (10.6), refused until that mode
-      supports it.
+      size of the video cannot change. In X native mode (10.6), refused with
+      `cannot change scale in X native mode` (added when 10.6 was stacked on 10.5).
 - [x] Waits that are running keep their logical regions. A `wait_for_change` that is running
       fires, because every pixel changes.
 - [x] Tests: `set_scale` 1 → 2 → 1.5 with the test client in `--scale` and `--fractional`
@@ -805,17 +805,62 @@ Notes on what was built:
 Sharp X apps, the way KWin does it. Off by default; `[session] xwayland_scale = native` or
 `--xwayland-native`.
 
-- [ ] The Xwayland client sees `wl_output` scale 1 and the physical size; `xdg_output` gives
+- [x] The Xwayland client sees `wl_output` scale 1 and the physical size; `xdg_output` gives
       the physical size too. The X root is physical.
-- [ ] Surfaces of the Xwayland client count as buffer scale `scale` (physical buffer, logical
+- [x] Surfaces of the Xwayland client count as buffer scale `scale` (physical buffer, logical
       size = buffer size / scale). At fractional scales the size uses `phys_size` in reverse.
-- [ ] The XWM converts at its boundary: ConfigureWindow and synthetic ConfigureNotify
+- [x] The XWM converts at its boundary: ConfigureWindow and synthetic ConfigureNotify
       (logical → X), ConfigureRequest, override-redirect positions, `WM_NORMAL_HINTS`,
       `_NET_WM_MOVERESIZE` and `_NET_FRAME_EXTENTS` (X → logical, and back).
-- [ ] `Xft.dpi: 96 × scale` in the `RESOURCE_MANAGER` property of the root, so GTK and Qt
+- [x] `Xft.dpi: 96 × scale` in the `RESOURCE_MANAGER` property of the root, so GTK and Qt
       X apps scale their content. Apps that do not read it render small (documented).
-- [ ] Tests: `x11_client` at scale 2 and 1.5 in native mode (sharp golden, events at physical
+- [x] Tests: `x11_client` at scale 2 and 1.5 in native mode (sharp golden, events at physical
       X coordinates), plus the magnified mode unchanged.
+
+Notes on what was built:
+
+- `src/server/xwm_scale.odin`. `xwayland_native()` is the mode (the option, at any scale;
+  10.5 `set_scale` refuses with it). `x_physical()` is true in native mode at a scale other
+  than 1; every conversion is the identity otherwise, so native mode at scale 1 changes
+  nothing. `get_state.xwayland.mode` is `magnified` or `native` (`""` when Xwayland is off).
+  `[session] xwayland_scale = native | magnified`; any other value is a config error.
+- Conversion rules: logical → X is `phys(v)` (positions and lengths, the frame extents per
+  inset); X → logical is the new `render.to_logical(p)`, the smallest logical value whose
+  `phys` is at least `p` (`ceil((120p - 60) / scale120)`). It is the exact inverse on the
+  values `phys` gives, so `to_logical(phys(L)) == L` at every scale (unit test). A maximum size
+  hint uses the largest logical value whose `phys` is at most it. X sizes that no logical size
+  maps to (481 at 1.5) are changed on the next ConfigureWindow to `phys` of the next logical
+  size (482, logical 321), with the synthetic ConfigureNotify, so the X size is always `phys`
+  of the logical size and the frame fits it.
+- Deviation, surfaces: instead of a buffer scale on the Xwayland surfaces, they are drawn by
+  a separate path. `surface_size` maps their X size back with `to_logical` (for the WM and the
+  frame), but they are drawn 1:1 at their *physical* X position (`draw_x_native`), hit tested
+  in physical pixels, and the pointer goes to them as `pointer × scale - X position`
+  (`surface_local`). So an override-redirect window at an X position no logical position maps
+  to (301 at 1.5) is drawn exactly there, an odd-sized menu is never resampled, and X root
+  coordinates of events equal the physical pointer position. X cursor images and hotspots are
+  physical too. A managed window's X position is `phys` of its logical content position.
+- `_NET_WM_MOVERESIZE`: the root position in the message is not used (the move starts at the
+  pointer), so it needs no conversion; the test checks that the client sees the physical root
+  position and that the window moves by the logical distance.
+- `Xft.dpi`: in native mode the XWM reads `RESOURCE_MANAGER` of the root asynchronously,
+  replaces or adds the `Xft.dpi` line (`xft_dpi_resources`, unit test) and writes it back
+  before it takes `WM_S0`, so every X client sees it. The value is `round(96 × scale)`:
+  192 at 2, 144 at 1.5.
+- `x11_client` prints `xft_dpi N` (or `none`) as its second line and has `--checker` (a
+  16x16 1-pixel checkerboard in the red quadrant).
+- Integration tests "X native mode at output scale 2 / 1.5" (the 1.5 one through the config
+  key): root, RandR and `Xft.dpi`; window, click, move, resize, `_NET_FRAME_EXTENTS`,
+  `_NET_WM_MOVERESIZE`, minimum size hint, an odd X size, and override-redirect popups at
+  physical positions. Goldens `native2_x11_window`, `native2_x11_override_redirect`,
+  `native15_x11_window`, `native15_x11_override_redirect`: checked pixel by pixel against an
+  independent rendering of the x11_client patterns, all X windows and popups are exact 1:1
+  copies. The magnified tests and goldens are unchanged (they now also check `mode` and that
+  no `Xft.dpi` is set).
+- Checked by hand: KCalc (Qt 6 xcb) is fully scaled and sharp at 2 and 1.5; gtk3-demo on X11
+  scales only its text (GTK 3 reads `Xft.dpi` for fonts), and is fully scaled with
+  `GDK_SCALE=2 GDK_DPI_SCALE=0.5`; xterm scales Xft fonts, not core fonts. See
+  COMPATIBILITY.md.
 
 #### 10.7 Compatibility and docs
 

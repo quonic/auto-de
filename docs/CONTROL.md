@@ -61,7 +61,7 @@ recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
   }],
   "pointer": {"x": 640, "y": 400, "window_id": 2, "buttons": 0},
   "keyboard": {"window_id": 2, "modifiers": [], "keys_down": ""},
-  "xwayland": {"display": ":2", "state": "ready"}   // display "" and state "off" without --xwayland
+  "xwayland": {"display": ":2", "state": "ready", "mode": "magnified"}   // display "", state "off", mode "" without --xwayland
 }
 ```
 
@@ -70,7 +70,10 @@ math, the same bytes every run) at a larger output scale. The output scale can b
 (`--scale 1.5`: `get_state.output.scale` is 1.5, a 640x480 session is 960x720 physical).
 
 `xwayland.state` is `off`, `listening` (Xwayland starts on the first X client), `starting`,
-`ready`, or `failed`. See [USAGE.md](USAGE.md#x11-apps-xwayland).
+`ready`, or `failed`. `xwayland.mode` is `magnified` (X apps see a logical scale-1 screen) or
+`native` (`--xwayland-native`: X apps see the physical screen and `Xft.dpi` = 96 × scale).
+Either way, X windows have logical geometry in `get_state`. See
+[USAGE.md](USAGE.md#x11-apps-xwayland).
 
 X11 windows are listed like Wayland windows. Their `title` is `_NET_WM_NAME` (else `WM_NAME`),
 `app_id` is the class part of `WM_CLASS` (for example `XTerm`), and `pid` is `_NET_WM_PID`
@@ -147,7 +150,7 @@ On timeout the reply is an error with `"timeout": true`.
 |--------|------------|-------|
 | `start_menu` | `open?` (omit to toggle) | `{open}` |
 | `set_clock` | `text`: `"HH:MM"` to freeze the clock, `""` for the real time | *ok* |
-| `set_scale` | `scale`: the output scale, a number from 1 to 4 (rounded to 1/120, like `--scale`) | `{scale, physical_width, physical_height}`. Changes the scale of the running session: apps get the new `wl_output` mode and scale, `preferred_buffer_scale` and `preferred_scale`, and redraw. Window positions and sizes and all coordinates stay the same (logical); screenshots get the new physical size. The current scale is a no-op. Error `cannot change scale while recording` while a recording runs |
+| `set_scale` | `scale`: the output scale, a number from 1 to 4 (rounded to 1/120, like `--scale`) | `{scale, physical_width, physical_height}`. Changes the scale of the running session: apps get the new `wl_output` mode and scale, `preferred_buffer_scale` and `preferred_scale`, and redraw. Window positions and sizes and all coordinates stay the same (logical); screenshots get the new physical size. The current scale is a no-op. Error `cannot change scale while recording` while a recording runs, and `cannot change scale in X native mode` with `--xwayland-native` |
 | `clipboard_get` | none | `{text, mime}`. Both are `null` when the clipboard is empty. With `--xwayland` it also reads the X `CLIPBOARD` when an X app owns it |
 | `clipboard_set` | `text` | *ok*. Paste it with `key combo=ctrl+v`. With `--xwayland`, X apps can paste it too |
 | `ping` | none | `"pong"` |

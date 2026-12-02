@@ -20,6 +20,7 @@ Options :: struct {
 	nested:      bool, // show the session in a window on the host desktop
 	interactive: bool, // nested: forward host input into the session
 	xwayland:    bool, // run X11 apps through Xwayland (started on the first X connection)
+	xwayland_native: bool, // X native mode: X apps render at the physical size (xwm_scale.odin)
 	scale120:    int,  // output scale in 120ths (0 = 1)
 }
 
@@ -57,6 +58,7 @@ Server :: struct {
 	width, height:  int, // logical output size (--size)
 	scale120:       int, // output scale in 120ths (120 = 1); see scale.odin
 	phys_w, phys_h: int, // physical output size: the framebuffer
+	xwayland_native: bool, // X native mode (--xwayland-native); see xwm_scale.odin
 	fb:             render.Image, // phys_w x phys_h; only the render pass and capture paths use it
 	damaged:        bool,
 	frame_count:    u64,
@@ -96,6 +98,7 @@ run :: proc(opts: Options) -> int {
 	srv.height = opts.height
 	set_scale120(opts.scale120 > 0 ? opts.scale120 : render.SCALE_1)
 	srv.debug = opts.debug
+	srv.xwayland_native = opts.xwayland_native
 	echo_app_output = !opts.quiet
 	srv.fb = render.image_make(srv.phys_w, srv.phys_h)
 
@@ -501,9 +504,10 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 // The wl_output events that depend on the scale: mode and (v2+) scale. Sent when the
 // output is bound and again by set_scale; the caller sends done.
 output_send_mode :: proc(obj: ^wl.Object, client: ^Client) {
-	// Xwayland sees a scale-1 output of the logical size (X apps are magnified).
+	// Xwayland sees a scale-1 output of the logical size (X apps are magnified), or
+	// in X native mode of the physical size, like every other client.
 	mode_w, mode_h := srv.phys_w, srv.phys_h
-	if client.is_xwayland {
+	if client.is_xwayland && !xwayland_native() {
 		mode_w, mode_h = srv.width, srv.height
 	}
 	wl.wl_output_send_mode(obj, u32(wl.Wl_Output_Mode.current) | u32(wl.Wl_Output_Mode.preferred),

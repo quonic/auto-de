@@ -11,6 +11,8 @@ import "core:strings"
 //   [session]
 //   clock = 12:00            ; freeze the taskbar clock (deterministic screenshots)
 //   xwayland = on            ; run X11 apps through Xwayland (like --xwayland)
+//   xwayland_scale = native  ; X apps render at the physical size (like --xwayland-native);
+//                            ; "magnified" (the default) magnifies them
 //   scale = 2                ; output scale (like --scale)
 //
 //   [app.1-terminal]         ; start menu entries, sorted by section name
@@ -21,6 +23,7 @@ Config :: struct {
 	apps:     [dynamic]App_Entry,
 	clock:    string,
 	xwayland: bool,
+	xwayland_native: bool, // xwayland_scale = native (implies xwayland)
 	scale120: int, // 0 = not set
 }
 
@@ -35,6 +38,14 @@ load_config :: proc(path: string) -> (cfg: Config, ok: bool, err: string) {
 		switch session["xwayland"] {
 		case "on", "true", "yes", "1":
 			cfg.xwayland = true
+		}
+		switch session["xwayland_scale"] {
+		case "", "magnified":
+		case "native":
+			cfg.xwayland_native = true
+			cfg.xwayland = true
+		case:
+			return cfg, false, "xwayland_scale must be native or magnified"
 		}
 		if v, has_scale := session["scale"]; has_scale {
 			cfg.scale120, err = parse_scale(v)

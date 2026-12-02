@@ -29,6 +29,17 @@ Xwayland runs with `-shm`, so X apps render in software and their buffers arrive
 | Chromium | Ozone/X11 (`x11: true`) | server | app_id `Chromium-browser`; address-bar suggestions (an X popup) drawn |
 | glxgears | GLX | server | No `WM_CLASS`, so `app_id` is empty |
 
+### X11 apps in X native mode (`autode run --xwayland-native --scale 2` and `1.5`)
+
+X apps see the physical screen and `Xft.dpi` = 96 × scale, and are copied 1:1 (see
+[USAGE.md](USAGE.md#x11-apps-at-a-scale-above-1)). Checked at 2 and 1.5:
+
+| App | Toolkit | Result |
+|-----|---------|--------|
+| KCalc | Qt 6 xcb | Fully scaled and sharp: 640x480 logical at both scales, tooltips at the right place |
+| gtk3-demo | GTK 3 (`x11: true`) | Text scaled and sharp, widgets and padding at scale-1 size (GTK 3 takes only the font DPI from `Xft.dpi`). With `env` `GDK_SCALE=2`, `GDK_DPI_SCALE=0.5` at scale 2: fully scaled and sharp, clicks land on the right rows |
+| xterm | Xaw | Xft fonts (`-fa Monospace -fs 10`) scale with `Xft.dpi`; core bitmap fonts (the default) do not and render small |
+
 ## Known limitations
 
 - **GPU buffers must be LINEAR.** Only linear dmabufs are accepted (they are mapped and copied by
@@ -65,7 +76,10 @@ Xwayland runs with `-shm`, so X apps render in software and their buffers arrive
 - **Single output.** Output scales 1 to 4 (`--scale`), integer or fractional
   (`wp_fractional_scale_v1`). At scale > 1, apps that ignore the scale and all X11 apps are
   magnified (pixel-doubled at 2), like the desktop itself. X apps see a logical X screen (root
-  and RandR), so their coordinates are the logical ones. At a fractional scale, apps without
+  and RandR), so their coordinates are the logical ones, unless the session runs in X native
+  mode (`--xwayland-native`): then X apps see the physical screen and render sharp if they
+  read `Xft.dpi`, and small if they do not. GTK 3 on X11 scales only its text from
+  `Xft.dpi` (`GDK_SCALE` scales the rest at integer scales). At a fractional scale, apps without
   fractional-scale support render at `ceil(scale)` and are reduced (area average, a little
   soft), and the desktop's glyph strokes have uneven widths. `set_scale` changes the scale
   while apps run (not during a recording). See [USAGE.md](USAGE.md#hidpi-output-scale).
