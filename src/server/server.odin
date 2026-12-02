@@ -148,7 +148,8 @@ run :: proc(opts: Options) -> int {
 		}
 	}
 
-	schedule_frame()
+	// The first frame: without it a session with no clients shows a black screen.
+	damage_all()
 	for !srv.quit {
 		loop_run_once(&srv.loop, -1)
 		after_dispatch()
