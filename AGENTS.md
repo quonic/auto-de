@@ -37,7 +37,9 @@ automated GUI testing. It is one binary with three subcommands:
 
 ## Build and test
 
-Requires the Odin compiler (`dev-2026-11` or later) as `odin` in `PATH`, or set `ODIN=/path/to/odin`.
+Requires the Odin compiler (`dev-2026-12` or later) as `odin` in `PATH`, or set `ODIN=/path/to/odin`.
+The golden PNGs match the `core:image/png` encoder of `dev-2026-12`; an older compiler writes a
+different zlib header byte, so the golden checks fail although the pixels are equal.
 Linux only.
 
 ```sh
