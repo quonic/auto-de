@@ -104,3 +104,89 @@ surface_enter_output :: proc(s: ^Surface) {
 		}
 	}
 }
+
+// set_scale {scale}: change the output scale of the running session (1 to 4, rounded
+// to 1/120, like --scale). Window positions and sizes stay the same (they are logical);
+// the framebuffer, the nested host buffers and the scale the clients render at change.
+// Refused while a recording runs (the video frame size is fixed). Replies
+// {scale, physical_width, physical_height}.
+method_set_scale :: proc(req: ^Request) {
+	f, ok := param_f64(req, "scale")
+	if !ok {
+		reply_error(req, "set_scale needs \"scale\" (a number from 1 to 4)")
+		return
+	}
+	scale120, err := scale120_from_f64(f)
+	if err != "" {
+		reply_error(req, err)
+		return
+	}
+	if scale120 != srv.scale120 {
+		if rec.kind != .None {
+			reply_error(req, "cannot change scale while recording")
+			return
+		}
+		if nested.active {
+			if nerr := nested_check_scale(scale120); nerr != "" {
+				reply_error(req, nerr)
+				return
+			}
+		}
+		change_scale(scale120)
+	}
+	reply(req, struct {
+		scale:           f64,
+		physical_width:  int,
+		physical_height: int,
+	}{scale_f64(), srv.phys_w, srv.phys_h})
+}
+
+// Change the scale of the running session and tell every client.
+change_scale :: proc(scale120: int) {
+	old_buffer_scale := make([]int, len(srv.surfaces), context.temp_allocator)
+	for s, i in srv.surfaces {
+		old_buffer_scale[i] = client_buffer_scale(s.client)
+	}
+	set_scale120(scale120)
+	render.image_resize(&srv.fb, srv.phys_w, srv.phys_h)
+	outputs_send_scale_change()
+	// wl_surface.preferred_buffer_scale only to surfaces that entered the output (the
+	// others get it with their first enter), and only when the value changes (1.5 -> 2
+	// keeps 2).
+	for s, i in srv.surfaces {
+		if s.entered && s.obj.version >= 6 && client_buffer_scale(s.client) != old_buffer_scale[i] {
+			wl.wl_surface_send_preferred_buffer_scale(s.obj, i32(client_buffer_scale(s.client)))
+		}
+	}
+	fractional_scale_send_all()
+	if nested.active {
+		nested_rebuild()
+	}
+	damage_all()
+}
+
+// Send the new state of the output to every bound wl_output and zxdg_output_v1: mode
+// and scale, the xdg_output events, then one done per wl_output (from v2). A v3
+// xdg_output sends the wl_output.done itself (xdg_output_send), so that output gets
+// no second done.
+outputs_send_scale_change :: proc() {
+	for o in srv.outputs {
+		output_send_mode(o, client_of(o))
+		done := false
+		for xo in xdg_outputs {
+			if xo.data == o {
+				xdg_output_send(xo)
+				done ||= xo.version >= 3
+			}
+		}
+		if o.version >= 2 && !done {
+			wl.wl_output_send_done(o)
+		}
+	}
+	// xdg_outputs whose wl_output was destroyed (xdg_output_send sends no wl_output.done).
+	for xo in xdg_outputs {
+		if xo.data == nil {
+			xdg_output_send(xo)
+		}
+	}
+}

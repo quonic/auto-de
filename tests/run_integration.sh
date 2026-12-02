@@ -345,6 +345,124 @@ for RUN in 1 2; do
 done
 cmp -s "$WORK/frac1.png" "$WORK/frac2.png" || fail "two runs at scale 1.5 give different screenshots"
 
+echo "test: set_scale 1 -> 2 -> 1.5 -> 1 (live scale change)"
+"$AUTODE" run --size 640x480 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+grep -q AUTODE_READY "$WORK/server.out" || fail "server did not start (set_scale)"
+# The output and the screenshot size after a scale change: $1 scale, $2 $3 physical size.
+scale_is() {
+	state_is "d['output'] == {'width': 640, 'height': 480, 'scale': $1, 'physical_width': $2, 'physical_height': $3}" || fail "get_state output after set_scale $1"
+	ctl screenshot | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['width'],r['height'],r['scale'])==($2,$3,$1) else 1)" || fail "screenshot size after set_scale $1"
+}
+# set_scale reply: $1 scale argument, $2 reply scale, $3 $4 physical size.
+set_scale() {
+	ctl set_scale scale="$1" | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['scale'],r['physical_width'],r['physical_height'])==($2,$3,$4) else 1)" || fail "set_scale $1 reply"
+}
+# The windows keep their logical geometry at every scale.
+GEOMETRY="win(1)['content'] == {'x': 20, 'y': 39, 'width': 160, 'height': 120} and win(2)['content'] == {'x': 244, 'y': 39, 'width': 160, 'height': 120}"
+S1=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Scale1\",\"--size\",\"160x120\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=Scale1 >/dev/null || fail "scale-1 client window (set_scale)"
+S2=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Scale2\",\"--size\",\"160x120\",\"--scale\",\"2\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=Scale2 >/dev/null || fail "scale-2 client window (set_scale)"
+ctl move window_id=2 x=240 y=16 >/dev/null
+wait_output "$S1" 'preferred_buffer_scale 1' || fail "scale-1 client: preferred_buffer_scale 1 at scale 1"
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null || fail "wait_for_idle before set_scale"
+scale_is 1.0 640 480
+# Errors, and the current scale is a no-op (no new output events).
+for bad in 0.5 5 4.01; do
+	OUT=$(ctl set_scale scale=$bad 2>&1) && fail "set_scale $bad must fail"
+	grep -q 'scale must be from 1 to 4' <<< "$OUT" || fail "set_scale $bad error: $OUT"
+done
+OUT=$(ctl set_scale 2>&1) && fail "set_scale without scale must fail"
+grep -q 'set_scale needs' <<< "$OUT" || fail "set_scale without scale error: $OUT"
+OUT=$(ctl set_scale scale=two 2>&1) && fail "set_scale with a string must fail"
+set_scale 1 1.0 640 480
+sleep 0.2
+[[ $(ctl app_output pid="$S1" stream=stdout | grep -o 'output_mode' | wc -l) == 1 ]] || fail "set_scale to the current scale sent output events"
+# A running wait_for_change fires: every pixel changes (a desktop area with no window).
+( sleep 0.2; set_scale 2 2.0 1280 960 ) &
+BG=$!
+ctl wait_for_change '{"region":{"x":500,"y":300,"width":40,"height":40},"timeout_ms":3000}' | grep -q '"changed":true' || fail "wait_for_change did not fire on set_scale"
+wait "$BG" || fail "set_scale 2"
+for pid in "$S1" "$S2"; do
+	for expect in 'output_mode 1280 960' 'output_scale 2' 'preferred_buffer_scale 2'; do
+		wait_output "$pid" "$expect" || fail "client $pid did not receive after set_scale 2: $expect"
+	done
+done
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null || fail "wait_for_idle after set_scale 2"
+scale_is 2.0 1280 960
+state_is "$GEOMETRY" || fail "window geometry changed with set_scale 2"
+# The same image as a session started with --scale 2 and the same clients.
+check_golden scale2_desktop
+# Clicks keep their logical positions.
+ctl mouse_click x=264 y=60 >/dev/null
+wait_output "$S2" 'pointer_enter 20 21' || fail "scale-2 client: click position after set_scale 2"
+# 2 -> 1.5: ceil(scale) stays 2, so only the mode changes for integer clients; a fractional
+# client gets preferred_scale 180 and draws again at the new size.
+SF=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Frac\",\"--size\",\"160x120\",\"--fractional\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=Frac >/dev/null || fail "fractional client window (set_scale)"
+wait_output "$SF" 'fractional_scale 240' || fail "fractional client did not receive fractional_scale 240"
+ctl move window_id=3 x=128 y=200 >/dev/null
+set_scale 1.5 1.5 960 720
+wait_output "$SF" 'fractional_scale 180' || fail "fractional client did not receive fractional_scale 180 after set_scale"
+for pid in "$S1" "$S2" "$SF"; do
+	wait_output "$pid" 'output_mode 960 720' || fail "client $pid did not receive output_mode 960 720"
+done
+[[ $(ctl app_output pid="$S1" stream=stdout | grep -c 'preferred_buffer_scale 2') == 1 ]] || fail "preferred_buffer_scale sent again although ceil(scale) is still 2"
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null || fail "wait_for_idle after set_scale 1.5"
+scale_is 1.5 960 720
+state_is "$GEOMETRY and win(3)['content'] == {'x': 132, 'y': 223, 'width': 160, 'height': 120}" || fail "window geometry changed with set_scale 1.5"
+# The same image as a session started with --scale 1.5 (the fractional client drew again).
+check_golden scale15_desktop
+# Back to 1 with a client that follows preferred_buffer_scale (it draws at 2, then at 1).
+SA=$(ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Auto\",\"--size\",\"160x120\",\"--auto-scale\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+ctl wait_for_window title=Auto >/dev/null || fail "auto-scale client window"
+wait_output "$SA" 'preferred_buffer_scale 2' || fail "auto-scale client: preferred_buffer_scale 2"
+ctl move window_id=4 x=400 y=200 >/dev/null
+set_scale 1 1.0 640 480
+for pid in "$S1" "$S2" "$SF" "$SA"; do
+	for expect in 'output_mode 640 480' 'output_scale 1' 'preferred_buffer_scale 1'; do
+		wait_output "$pid" "$expect" || fail "client $pid did not receive after set_scale 1: $expect"
+	done
+done
+wait_output "$SF" 'fractional_scale 120' || fail "fractional client did not receive fractional_scale 120"
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null || fail "wait_for_idle after set_scale 1"
+scale_is 1.0 640 480
+state_is "$GEOMETRY and win(4)['content'] == {'x': 404, 'y': 223, 'width': 160, 'height': 120}" || fail "window geometry changed with set_scale 1"
+# Scale-1, fractional and auto-scale clients 1:1 at buffer scale 1, scale-2 client reduced.
+check_golden set_scale_back_to_1
+# Refused while recording (the video frame size is fixed); the current scale is still ok.
+ctl record_start "{\"path\":\"$WORK/rec_scale.y4m\"}" >/dev/null || fail "record_start (set_scale)"
+OUT=$(ctl set_scale scale=2 2>&1) && fail "set_scale while recording must fail"
+grep -q 'cannot change scale while recording' <<< "$OUT" || fail "set_scale while recording error: $OUT"
+set_scale 1 1.0 640 480
+ctl record_stop >/dev/null || fail "record_stop (set_scale)"
+# Nested: the host buffers are made again at the new size (buffer scale, then a viewport, then
+# neither); the host window keeps the logical size and gets a new frame each time. The host
+# runs at 2 and the nested session has a scale-2 client, so every change is visible on the
+# host (its 1-physical-pixel checkerboard is grey at 1 and 1.5, sharp at 2).
+set_scale 2 2.0 1280 960
+WAYLAND_DISPLAY=autode-0 "$AUTODE" run --size 320x240 --nested --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
+NESTED_PID=$!
+NWIN=$(ctl wait_for_window title="Auto DE (autode-1, view only)" match=exact timeout_ms=5000 | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+[[ -n $NWIN ]] || fail "nested window (set_scale)"
+AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl launch "{\"command\":[\"$CLIENT\",\"--size\",\"120x80\",\"--scale\",\"2\"]}" >/dev/null
+AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl wait_for_window title="Auto DE Test Client" timeout_ms=5000 >/dev/null || fail "client in the nested session"
+ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+for n in 2 1.5 1; do
+	( sleep 0.2; AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl set_scale scale=$n >/dev/null ) &
+	BG=$!
+	ctl wait_for_change "{\"window_id\":$NWIN,\"timeout_ms\":3000}" | grep -q '"changed":true' || fail "nested window did not change after set_scale $n"
+	wait "$BG" || fail "nested set_scale $n"
+	state_is "[w for w in d['windows'] if w['app_id'] == 'autode'][0]['content']['width'] == 320" || fail "nested window is not the logical size after set_scale $n"
+done
+AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl quit >/dev/null
+wait "$NESTED_PID" || fail "nested exit (set_scale): $(cat "$WORK/nested.log")"
+ctl quit >/dev/null
+wait "$SERVER_PID" || fail "server exit status (set_scale)"
+SERVER_PID=
+
 # X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.
 x_hello() {
 	python3 -I - "$1" "${2:-fs}" <<'PY'

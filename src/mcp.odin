@@ -20,6 +20,7 @@ Workflow: launch_app -> wait_for_window -> screenshot / get_state -> click / typ
 Coordinates are logical screen pixels (origin top-left), the same at every output scale. A screenshot's "scale" is image pixels per
 logical pixel: screen x = x + image_x / scale. At an output scale above 1 (get_state.output.scale, a HiDPI session, may be fractional such as 1.5) screenshots are
 reduced to the logical size by default (scale 1); pass scale=1 for the full physical image (scale is then the output scale).
+set_scale changes the output scale while apps run (to test how an app handles a scale change); window positions and sizes stay the same.
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
 instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text supports ASCII.
@@ -97,6 +98,9 @@ TOOLS := []Tool {
 		`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`},
 	{"start_menu", "start_menu", "Open or close the Start menu (open omitted = toggle).",
 		`{"type":"object","properties":{"open":{"type":"boolean"}}}`},
+	{"set_scale", "set_scale",
+		"Change the output scale (HiDPI) of the running session, e.g. 2 or 1.5. Apps get the new scale and redraw. Window positions, sizes and all coordinates stay logical (unchanged). Fails while a recording runs. Returns the new scale and the physical size.",
+		`{"type":"object","properties":{"scale":{"type":"number","minimum":1,"maximum":4,"description":"1 to 4, rounded to 1/120"}},"required":["scale"]}`},
 }
 
 Mcp :: struct {

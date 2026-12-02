@@ -67,5 +67,5 @@ Xwayland runs with `-shm`, so X apps render in software and their buffers arrive
   magnified (pixel-doubled at 2), like the desktop itself. X apps see a logical X screen (root
   and RandR), so their coordinates are the logical ones. At a fractional scale, apps without
   fractional-scale support render at `ceil(scale)` and are reduced (area average, a little
-  soft), and the desktop's glyph strokes have uneven widths. See
-  [USAGE.md](USAGE.md#hidpi-output-scale).
+  soft), and the desktop's glyph strokes have uneven widths. `set_scale` changes the scale
+  while apps run (not during a recording). See [USAGE.md](USAGE.md#hidpi-output-scale).

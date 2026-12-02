@@ -749,19 +749,56 @@ Notes on what was built:
 
 #### 10.5 `set_scale`
 
-- [ ] Control method `set_scale{scale}` and MCP tool `set_scale`. It sets `scale120`, sizes
+- [x] Control method `set_scale{scale}` and MCP tool `set_scale`. It sets `scale120`, sizes
       the framebuffer again, sends `wl_output` `scale`/`mode`/`done` and the `xdg_output`
       events, `preferred_buffer_scale` and `preferred_scale` to all surfaces, and damages all.
       Window positions and sizes do not change (they are logical).
-- [ ] Nested: make the host buffers again; the host window keeps its logical size.
-- [ ] Refused while a recording runs (`cannot change scale while recording`): the frame
+- [x] Nested: make the host buffers again; the host window keeps its logical size.
+- [x] Refused while a recording runs (`cannot change scale while recording`): the frame
       size of the video cannot change. In X native mode (10.6), refused until that mode
       supports it.
-- [ ] Waits that are running keep their logical regions. A `wait_for_change` that is running
+- [x] Waits that are running keep their logical regions. A `wait_for_change` that is running
       fires, because every pixel changes.
-- [ ] Tests: `set_scale` 1 → 2 → 1.5 with the test client in `--scale` and `--fractional`
+- [x] Tests: `set_scale` 1 → 2 → 1.5 with the test client in `--scale` and `--fractional`
       modes; the client prints the new scales; goldens after each change; `get_state` values
       stay logical. CONTROL.md, `TOOLS`, `tests/mcp_smoke.py`.
+
+Notes on what was built:
+
+- `method_set_scale` and `change_scale` are in `src/server/scale.odin`. `set_scale` takes a
+  number (`param_f64`) and validates it with `scale120_from_f64` (`config.odin`, now shared
+  with `parse_scale`), so the errors are those of `--scale`. The current scale is a no-op that
+  answers ok (also during a recording). The reply is `{scale, physical_width,
+  physical_height}`.
+- `output_send_mode(obj, client)` (`server.odin`) is the mode and scale part of `bind_output`
+  (with the Xwayland branch), so `bind_output` and `set_scale` share it.
+  `outputs_send_scale_change()` sends to every bound `wl_output` its mode and scale, then the
+  events of its `xdg_output`s (`xdg_output_send`), then `wl_output.done` (from v2; not again
+  when a v3 `xdg_output` sent it).
+- `preferred_buffer_scale` is sent again only when `client_buffer_scale` changes for that
+  surface (1.5 → 2 keeps 2), and only to surfaces that entered the output (v6). Then
+  `fractional_scale_send_all()` and `damage_all()`.
+- Nested: `nested_check_scale` (the checks of `nested_init`; `set_scale` answers with the
+  same error text before it changes anything), `nested_set_surface_scale` (buffer scale, or a
+  `wp_viewport` kept in `nested.viewport`, destroyed again at an integer scale) and
+  `nested_rebuild` (destroys the old buffers and their mapping, makes new ones, forces a
+  present). Checked by hand: with host and nested at the same scale (2, 1.5, 1, then 2
+  again), a host screenshot of the nested window equals the nested session's own screenshot
+  with its cursor, 0 pixels differ.
+- Waits needed no change: `wait_for_change` hashes the physical area, which changes with the
+  scale, so a running one fires (tested).
+- `test_client --auto-scale`: `--scale` that follows `preferred_buffer_scale` and draws again.
+  It always sets the buffer scale, also 1.
+- Tests: a session at 1 with a scale-1 and a scale-2 client; after `set_scale 2` the screen
+  is byte-identical to the existing golden `scale2_desktop` (started with `--scale 2`), and
+  after adding the fractional client and `set_scale 1.5` it is byte-identical to
+  `scale15_desktop`. So no near-duplicate goldens. New golden `set_scale_back_to_1` after
+  `set_scale 1` with an auto-scale client (it drew at 2, then at 1: no checkerboard). Also:
+  client events after each change, `get_state` and screenshot sizes, unchanged geometry and
+  click positions, errors, the no-op, the recording refusal, and nested 2 → 1.5 → 1 inside
+  a scale-2 host (a new frame each time, logical window size). `tests/mcp_smoke.py`: 1.5 → 2.
+- Not done here: the refusal in X native mode (10.6 is built in parallel). It belongs in
+  `method_set_scale`, next to the recording check.
 
 #### 10.6 X native mode (opt-in)
 

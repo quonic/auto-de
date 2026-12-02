@@ -147,6 +147,7 @@ On timeout the reply is an error with `"timeout": true`.
 |--------|------------|-------|
 | `start_menu` | `open?` (omit to toggle) | `{open}` |
 | `set_clock` | `text`: `"HH:MM"` to freeze the clock, `""` for the real time | *ok* |
+| `set_scale` | `scale`: the output scale, a number from 1 to 4 (rounded to 1/120, like `--scale`) | `{scale, physical_width, physical_height}`. Changes the scale of the running session: apps get the new `wl_output` mode and scale, `preferred_buffer_scale` and `preferred_scale`, and redraw. Window positions and sizes and all coordinates stay the same (logical); screenshots get the new physical size. The current scale is a no-op. Error `cannot change scale while recording` while a recording runs |
 | `clipboard_get` | none | `{text, mime}`. Both are `null` when the clipboard is empty. With `--xwayland` it also reads the X `CLIPBOARD` when an X app owns it |
 | `clipboard_set` | `text` | *ok*. Paste it with `key combo=ctrl+v`. With `--xwayland`, X apps can paste it too |
 | `ping` | none | `"pong"` |
@@ -159,7 +160,8 @@ On timeout the reply is an error with `"timeout": true`.
 | `record_start` | `path` (`.mp4`, `.webm`, `.mkv`, `.mov` through ffmpeg, or `.y4m` without it), `fps?` (default 30), `window_id?` (follow one window) or `region?`, `include_cursor?` (default true) | `{path, fps, x, y, width, height, scale}`. `x`, `y`: logical position. `width`, `height`: the frame size of the video, in physical pixels (even). `scale`: video pixels per logical pixel (the output scale) |
 | `record_stop` | none | `{path, frames, dropped, duration_ms}`, once the file is complete |
 
-Only one recording runs at a time.
+Only one recording runs at a time. `set_scale` is refused while a recording runs, because the
+frame size of the video cannot change.
 
 ## Element ids
 
@@ -229,6 +231,7 @@ Key names are case-insensitive. A single character (`a`, `7`, `/`) is also a key
 | `clipboard_get` | `clipboard_get` | |
 | `clipboard_set` | `clipboard_set` | |
 | `start_menu` | `start_menu` | |
+| `set_scale` | `set_scale` | |
 
 Only the control socket has `key_down`, `key_up`, `release_all`, `set_clock`, `record_start`,
 `record_stop`, `ping` and `quit`.

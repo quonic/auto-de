@@ -73,7 +73,13 @@ parse_scale :: proc(s: string) -> (scale120: int, err: string) {
 	if !ok {
 		return 0, fmt.tprintf("invalid scale %q", s)
 	}
-	if f < 1 || f > 4 {
+	return scale120_from_f64(f)
+}
+
+// Output scale as a number (--scale, [session] scale, set_scale) to 120ths: 1 to 4,
+// rounded to the nearest 1/120.
+scale120_from_f64 :: proc(f: f64) -> (scale120: int, err: string) {
+	if !(f >= 1 && f <= 4) {
 		return 0, "scale must be from 1 to 4"
 	}
 	return int(f * 120 + 0.5), ""

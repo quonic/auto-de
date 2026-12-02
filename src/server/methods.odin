@@ -19,6 +19,7 @@ register_methods :: proc() {
 	register_method("processes", method_processes)
 	register_method("app_output", method_app_output)
 	register_method("kill", method_kill)
+	register_method("set_scale", method_set_scale)
 	register_input_methods()
 	register_window_methods()
 	register_wait_methods()
