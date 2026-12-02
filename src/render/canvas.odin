@@ -18,6 +18,20 @@ to_phys :: #force_inline proc "contextless" (v, scale120: int) -> int {
 	return q
 }
 
+// The smallest logical coordinate whose to_phys is at least p: ceil((p*120 - 60) /
+// scale120). It is the exact inverse of to_phys on the values to_phys gives
+// (to_phys(to_logical(to_phys(v))) == to_phys(v)); a physical value between two of
+// them maps up to the next one. Used where physical X11 coordinates (X native mode)
+// come back into the logical space.
+to_logical :: #force_inline proc "contextless" (p, scale120: int) -> int {
+	n := p * SCALE_1 - SCALE_1 / 2
+	q := n / scale120
+	if n % scale120 > 0 {
+		q += 1
+	}
+	return q
+}
+
 // A logical rect maps through its two edges: [phys(x), phys(x + w)). Rects that tile
 // in logical space therefore tile in physical space, with no gaps and no overlaps.
 to_phys_rect :: proc "contextless" (r: Rect, scale120: int) -> Rect {

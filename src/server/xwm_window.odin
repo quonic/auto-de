@@ -15,7 +15,9 @@ package server
 //                    MapRequest makes a new Window
 //   DestroyNotify    the record goes away
 // X root coordinates are screen coordinates: the X window's position is the
-// window content origin (w.x, w.y). Override-redirect windows (menus,
+// window content origin (w.x, w.y). X11_Window fields are X units, Window fields
+// logical; they differ in X native mode at scale > 1, where X units are physical
+// (x_from_logical / logical_from_x, see xwm_scale.odin). Override-redirect windows (menus,
 // tooltips) are not managed: while mapped they are overlays (srv.overlays),
 // drawn at their own X position above windows and the taskbar, and never focused.
 
@@ -47,7 +49,7 @@ X11_Window :: struct {
 	window:            ^Window,  // nil while not managed (withdrawn, override-redirect)
 	surface:           ^Surface, // paired wl_surface, nil until paired
 	serial:            u64,      // WL_SURFACE_SERIAL, 0 = none yet
-	x, y:              int,      // X geometry (root = screen coordinates)
+	x, y:              int,      // X geometry (root = screen coordinates, X units)
 	width, height:     int,
 	override_redirect: bool,
 	in_overlays:       bool,     // override-redirect and mapped: in srv.overlays
@@ -185,7 +187,7 @@ xwm_record_free :: proc(xw: ^X11_Window) {
 // ---------------------------------------------------------------------------
 
 xwm_window_geometry :: proc(xw: ^X11_Window) -> render.Rect {
-	return {0, 0, xw.width, xw.height}
+	return {0, 0, logical_from_x(xw.width), logical_from_x(xw.height)}
 }
 
 // Apply the requested size (req_w/req_h, 0 = keep) and the current position,
@@ -196,8 +198,8 @@ xwm_window_configure :: proc(xw: ^X11_Window, force := false) {
 	if w == nil || xwm.conn == nil {
 		return
 	}
-	if w.req_w > 0 { xw.width = w.req_w }
-	if w.req_h > 0 { xw.height = w.req_h }
+	if w.req_w > 0 { xw.width = x_from_logical(w.req_w) }
+	if w.req_h > 0 { xw.height = x_from_logical(w.req_h) }
 	shell_window_committed(w) // keeps the opposite edge fixed in left/top resizes
 	xwm_send_geometry(xw, force)
 	xwm_update_net_state(xw)
@@ -213,7 +215,12 @@ xwm_send_geometry :: proc(xw: ^X11_Window, force := false) {
 	if w == nil || conn == nil {
 		return
 	}
-	r := render.Rect{w.x, w.y, max(xw.width, 1), max(xw.height, 1)}
+	// The size goes through the logical size, so an X size that no logical size
+	// maps to (native mode at a fractional scale) becomes phys of the logical one.
+	r := render.Rect{
+		x_from_logical(w.x), x_from_logical(w.y),
+		max(x_from_logical(logical_from_x(xw.width)), 1), max(x_from_logical(logical_from_x(xw.height)), 1),
+	}
 	if !force && xw.sent_valid && xw.sent == r {
 		return
 	}
@@ -435,7 +442,7 @@ xwm_manage :: proc(xw: ^X11_Window) {
 	w.id = srv.next_window_id
 	w.backend = xw
 	w.ssd = true
-	w.x, w.y = xw.x, xw.y
+	w.x, w.y = logical_from_x(xw.x), logical_from_x(xw.y)
 	xw.window = w
 	xw.props_ready = false
 	xw.sent_valid = false
@@ -567,7 +574,7 @@ xwm_update_frame_extents :: proc(xw: ^X11_Window) {
 		return
 	}
 	ins := decor_insets(xw.window)
-	v := []u32{u32(ins.l), u32(ins.r), u32(ins.t), u32(ins.b)}
+	v := []u32{u32(x_from_logical(ins.l)), u32(x_from_logical(ins.r)), u32(x_from_logical(ins.t)), u32(x_from_logical(ins.b))}
 	x11.change_property_u32s(xwm.conn, x11.PROP_MODE_REPLACE, xw.xid, xwin.atoms[._NET_FRAME_EXTENTS], x11.ATOM_CARDINAL, v)
 }
 
@@ -640,11 +647,13 @@ xwm_on_property :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error,
 		}
 		h, ok := x11.property_size_hints(p)
 		w.min_w, w.min_h, w.max_w, w.max_h = 0, 0, 0, 0
+		// Window sizes are logical: the X size of a minimum is at least it, that
+		// of a maximum at most it.
 		if ok && h.flags & x11.SIZE_HINT_P_MIN_SIZE != 0 {
-			w.min_w, w.min_h = max(int(h.min_width), 0), max(int(h.min_height), 0)
+			w.min_w, w.min_h = logical_from_x(max(int(h.min_width), 0)), logical_from_x(max(int(h.min_height), 0))
 		}
 		if ok && h.flags & x11.SIZE_HINT_P_MAX_SIZE != 0 {
-			w.max_w, w.max_h = max(int(h.max_width), 0), max(int(h.max_height), 0)
+			w.max_w, w.max_h = logical_from_x_max(max(int(h.max_width), 0)), logical_from_x_max(max(int(h.max_height), 0))
 		}
 	case A[._MOTIF_WM_HINTS]:
 		if w == nil {
@@ -807,8 +816,8 @@ xwm_configure_request :: proc(conn: ^x11.Connection, e: x11.Configure_Request_Ev
 	// cascade places windows deterministically). Always answer (ICCCM 4.1.5).
 	w := xw.window
 	if !w.maximized && !w.fullscreen && m & (x11.CONFIG_WIDTH | x11.CONFIG_HEIGHT) != 0 {
-		nw := m & x11.CONFIG_WIDTH != 0 ? int(e.width) : xw.width
-		nh := m & x11.CONFIG_HEIGHT != 0 ? int(e.height) : xw.height
+		nw := logical_from_x(m & x11.CONFIG_WIDTH != 0 ? int(e.width) : xw.width)
+		nh := logical_from_x(m & x11.CONFIG_HEIGHT != 0 ? int(e.height) : xw.height)
 		nw = max(nw, w.min_w, 1)
 		nh = max(nh, w.min_h, 1)
 		if w.max_w > 0 { nw = min(nw, w.max_w) }
@@ -868,6 +877,8 @@ xwm_client_message :: proc(conn: ^x11.Connection, e: x11.Client_Message_Event) {
 			window_set_maximized(w, want)
 		}
 	case B[._NET_WM_MOVERESIZE]:
+		// The root position (d[0], d[1]; X units) is not used: the move or resize
+		// starts at the pointer, which is where the client saw the press.
 		MOVE :: 8
 		CANCEL :: 11
 		dir := d[2]

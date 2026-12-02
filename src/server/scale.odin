@@ -108,7 +108,8 @@ surface_enter_output :: proc(s: ^Surface) {
 // set_scale {scale}: change the output scale of the running session (1 to 4, rounded
 // to 1/120, like --scale). Window positions and sizes stay the same (they are logical);
 // the framebuffer, the nested host buffers and the scale the clients render at change.
-// Refused while a recording runs (the video frame size is fixed). Replies
+// Refused while a recording runs (the video frame size is fixed) and in X native
+// mode. Replies
 // {scale, physical_width, physical_height}.
 method_set_scale :: proc(req: ^Request) {
 	f, ok := param_f64(req, "scale")
@@ -124,6 +125,12 @@ method_set_scale :: proc(req: ^Request) {
 	if scale120 != srv.scale120 {
 		if rec.kind != .None {
 			reply_error(req, "cannot change scale while recording")
+			return
+		}
+		// X native mode sizes the X screen in physical pixels; Xwayland cannot resize it
+		// and every managed X window would need a new geometry.
+		if xwayland_native() {
+			reply_error(req, "cannot change scale in X native mode")
 			return
 		}
 		if nested.active {

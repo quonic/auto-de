@@ -172,6 +172,28 @@ xwm_setup_root :: proc(conn: ^x11.Connection) {
 	x11.change_property_string(conn, x11.PROP_MODE_REPLACE, xwm.check, A[._NET_WM_NAME], A[.UTF8_STRING], "AutoDE")
 	supported := xwm_supported_atoms()
 	x11.change_property(conn, x11.PROP_MODE_REPLACE, xwm.root, A[._NET_SUPPORTED], x11.ATOM_ATOM, 32, mem.slice_to_bytes(supported))
+	if x_physical() {
+		// X native mode: Xft.dpi = 96 × scale, so GTK and Qt scale their content.
+		// Merged into the existing resources (none, normally: no client has
+		// connected yet). The reply comes asynchronously; WM_S0 is taken after it,
+		// so every X client sees the value.
+		x11.get_property(conn, xwm.root, x11.ATOM_RESOURCE_MANAGER, proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error, data: rawptr) {
+			existing := ""
+			if err == nil && p.type == x11.ATOM_STRING && p.format == 8 {
+				existing = string(p.value)
+			}
+			res := xft_dpi_resources(existing, xft_dpi(), context.temp_allocator)
+			x11.change_property_string(conn, x11.PROP_MODE_REPLACE, xwm.root, x11.ATOM_RESOURCE_MANAGER, x11.ATOM_STRING, res)
+			xwm_setup_open(conn)
+		})
+		return
+	}
+	xwm_setup_open(conn)
+}
+
+// Take WM_S0, which opens the display to X clients, and become ready.
+xwm_setup_open :: proc(conn: ^x11.Connection) {
+	A := &xwm.atoms
 	// ICCCM window manager and EWMH compositing manager. WM_S0 opens the display.
 	x11.set_selection_owner(conn, xwm.check, A[.WM_S0])
 	x11.set_selection_owner(conn, xwm.check, A[._NET_WM_CM_S0])

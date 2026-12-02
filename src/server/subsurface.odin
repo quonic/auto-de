@@ -164,6 +164,17 @@ subsurfaces_parent_committed :: proc(p: ^Surface) {
 
 // Size of a surface in logical pixels.
 surface_size :: proc(s: ^Surface) -> (int, int) {
+	w, h := surface_size_local(s)
+	if x_native_surface(s) {
+		// X native mode: surface-local units are physical (xwm_scale.odin).
+		return logical_from_x(w), logical_from_x(h)
+	}
+	return w, h
+}
+
+// Size of a surface in its own surface-local units: logical pixels, except for
+// Xwayland surfaces in X native mode (physical pixels).
+surface_size_local :: proc(s: ^Surface) -> (int, int) {
 	if !s.has_content {
 		return 0, 0
 	}

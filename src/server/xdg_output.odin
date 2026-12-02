@@ -1,7 +1,8 @@
 // zxdg_output_manager_v1 (v3): the logical position and size of the output, which
 // clients cannot derive from wl_output when the scale is not 1 (the mode is physical).
 // Xwayland reads it to size its X screen and RandR outputs: it gets the logical size,
-// the same as its scale-1 wl_output (10.2), so X apps stay at logical coordinates.
+// the same as its scale-1 wl_output (10.2), so X apps stay at logical coordinates; in X
+// native mode both are the physical size (xwm_scale.odin).
 // From v3 the xdg_output.done event is deprecated: the events are followed by
 // wl_output.done instead. See docs/PLAN.md, milestone 10, package 10.3.
 package server
@@ -38,8 +39,12 @@ xdg_output_requests := wl.Zxdg_Output_V1_Requests {
 }
 
 // Logical size of the output as a client sees it. The same for every client,
-// Xwayland included (its X screen is logical, X apps are magnified).
+// Xwayland included (its X screen is logical, X apps are magnified), except in X
+// native mode: Xwayland sizes its X screen from this, so it gets the physical size.
 xdg_output_logical_size :: proc(client: ^Client) -> (int, int) {
+	if client != nil && client.is_xwayland {
+		return x_screen_size()
+	}
 	return srv.width, srv.height
 }
 

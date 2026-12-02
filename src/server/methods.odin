@@ -97,6 +97,7 @@ State_Info :: struct {
 	xwayland:  struct {
 		display: string, // ":N", "" when off
 		state:   string, // off | listening | starting | ready | failed
+		mode:    string, // magnified | native ("" when off)
 	},
 }
 
@@ -142,6 +143,9 @@ method_get_state :: proc(req: ^Request) {
 	st.clock = shell.clock_text
 	st.xwayland.display = xwl.name
 	st.xwayland.state = xwayland_state_name()
+	if xwl.state != .Off {
+		st.xwayland.mode = xwayland_native() ? "native" : "magnified"
+	}
 	st.pointer.x = int(seat.px)
 	st.pointer.y = int(seat.py)
 	if w := window_of_surface(seat.pointer_focus); w != nil { st.pointer.window_id = w.id }
@@ -423,6 +427,12 @@ draw_cursor :: proc(cv: render.Canvas, x, y: int) {
 		return
 	}
 	if s := seat.cursor_surface; s != nil && s.has_content {
+		if x_native_surface(s) {
+			// An X cursor in X native mode: physical image and hotspot.
+			px, py := render.canvas_point(cv, x, y)
+			draw_surface_phys(cv, s, px - seat.cursor_hot_x, py - seat.cursor_hot_y)
+			return
+		}
 		draw_surface(cv, s, x - seat.cursor_hot_x, y - seat.cursor_hot_y)
 		return
 	}

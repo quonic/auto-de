@@ -162,6 +162,9 @@ seat_surface_destroyed :: proc(s: ^Surface) {
 
 // Buffer-local coordinates of a screen point.
 surface_local :: proc(s: ^Surface, x, y: f64) -> (f64, f64) {
+	if x_native_surface(s) {
+		return x_native_local(s, x, y)
+	}
 	sx, sy, _ := surface_screen_pos(s)
 	return x - f64(sx), y - f64(sy)
 }
@@ -170,6 +173,9 @@ surface_local :: proc(s: ^Surface, x, y: f64) -> (f64, f64) {
 surface_hit :: proc(root: ^Surface, x, y: f64) -> ^Surface {
 	if root == nil {
 		return nil
+	}
+	if x_native_surface(root) {
+		return x_native_hit(root, x, y)
 	}
 	sx, sy, visible := surface_screen_pos(root)
 	if !visible {
