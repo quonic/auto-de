@@ -107,6 +107,34 @@ for expect in 'pointer_enter 80 61' 'button 272 pressed' 'button 272 released' '
 done
 state_is "d['keyboard']['window_id'] == 1" || fail "keyboard focus"
 
+echo "test: non-ASCII type_text swaps the keymap"
+keymaps() { ctl app_output pid=$CPID stream=stdout | grep -o 'keymap 1 ' | wc -l; }
+presses() { ctl app_output pid=$CPID stream=stdout | grep -o 'key [0-9]* pressed' | wc -l; }
+K0=$(keymaps)
+ctl type_text text='aé€😀b' | grep -q '"typed":5' || fail "type_text non-ASCII count"
+sleep 0.3
+OUT=$(ctl app_output pid=$CPID stream=stdout)
+for expect in 'key 30 pressed keysym 0x61' 'key 89 pressed keysym 0xe9' 'key 95 pressed keysym 0x10020ac' \
+		'key 112 pressed keysym 0x101f600' 'key 48 pressed keysym 0x62'; do
+	grep -q "$expect" <<< "$OUT" || fail "client did not receive: $expect"
+done
+[[ $(keymaps) == $((K0 + 1)) ]] || fail "expected one keymap swap"
+ctl type_text text='€é' >/dev/null   # same characters, new order: a new map
+ctl type_text text='€é' >/dev/null   # same map again: no swap
+sleep 0.2
+[[ $(keymaps) == $((K0 + 2)) ]] || fail "keymap swapped for an unchanged map"
+# 14 different characters: the 14th does not fit and starts a second map.
+ctl type_text text='àáâãäåæçèéêëìí' >/dev/null
+sleep 0.3
+[[ $(keymaps) == $((K0 + 4)) ]] || fail "expected two keymap swaps for 14 characters"
+ctl app_output pid=$CPID stream=stdout | grep -q 'key 89 pressed keysym 0xed' || fail "14th character on the first extra key"
+N=$(presses)
+OUT=$(ctl type_text '{"text":"ab\u0001"}' 2>&1) && fail "control character should be rejected"
+grep -q 'control character' <<< "$OUT" || fail "control character error: $OUT"
+ctl type_text '{"text":"a\r"}' >/dev/null 2>&1 && fail "carriage return should be rejected"
+sleep 0.2
+[[ $(presses) == "$N" ]] || fail "a rejected type_text typed keys"
+
 echo "test: second window takes focus, click refocuses first"
 ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"Second\"]}" >/dev/null
 wait_for '"title":"Second"'
@@ -673,6 +701,10 @@ PY
 			'key 30 pressed keycode 38 state 1' 'key 2 pressed keycode 10 state 1' 'key 45 pressed keycode 53 state 12'; do
 		wait_output "$XA" "$expect" || fail "X client did not receive: $expect"
 	done
+	ctl type_text text='ñ' >/dev/null
+	wait_output "$XA" 'keysym 89 0xf1' || fail "X client did not get the non-ASCII keysym"
+	ctl type_text text='Ж' >/dev/null
+	wait_output "$XA" 'keysym 89 0x1000416' || fail "X client did not get the new keymap"
 	ctl key_down key=b >/dev/null; sleep 0.7; ctl key_up key=b >/dev/null
 	wait_output "$XA" 'key 48 released' || fail "X client did not receive key b"
 	[[ $(ctl app_output pid="$XA" stream=stdout | grep -o 'key 48 pressed' | wc -l) == 1 ]] || fail "key repeat in the X client"

@@ -100,7 +100,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 **Input**
 - No libinput. All input is either injected by automation or forwarded from the host (nested mode).
 - Keyboard: a static US keymap (`assets/keymap_us.xkb`, generated once with `xkbcli compile-keymap --layout us` and committed) sent through memfd. The compositor tracks modifier state itself (Shift/Ctrl/Alt/Super/Caps/Num) and sends `wl_keyboard.modifiers`.
-- `type_text` maps ASCII → (evdev keycode, shift). Non-ASCII text is a later feature using the keymap-swap trick.
+- `type_text` maps ASCII → (evdev keycode, shift). Other characters use the keymap-swap trick: the US keymap plus up to 13 spare keys (XKB keycodes <= 255 without symbols, so Xwayland can use them), each bound to one character's keysym. The new keymap is a job step, sent to all keyboards right before the first key that needs it (`plan_typing`, `seat_set_extra_keys`).
 - Pointer: focus follows the window under the cursor; enter/leave/motion/button/axis (+ axis_source/frame); implicit grab during a button press. Click-to-focus and raise.
 - Cursor: drawn in software. Supports client cursor surfaces and cursor-shape-v1, mapped to built-in bitmaps. Screenshots include it optionally (default off).
 

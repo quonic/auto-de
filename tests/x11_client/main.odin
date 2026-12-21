@@ -32,7 +32,8 @@
 // The first line is "screen W H", the size of the X root window. The second is
 // "xft_dpi N" (the Xft.dpi line of RESOURCE_MANAGER on the root) or "xft_dpi none".
 // Key lines print the evdev code first (X keycode - 8), so tests can share
-// patterns such as 'key 30 pressed' with test_client.
+// patterns such as 'key 30 pressed' with test_client. Each press is followed by
+// "keysym N 0xK": the first keysym of that key, read with GetKeyboardMapping.
 package x11_client
 
 import "base:intrinsics"
@@ -404,10 +405,18 @@ on_error :: proc(conn: ^x11.Connection, err: ^x11.Error) {
 	emit("error x11 code %d major %d minor %d value %d", err.code, err.major_opcode, err.minor_opcode, err.bad_value)
 }
 
+on_keyboard_mapping :: proc(conn: ^x11.Connection, per: int, syms: []u32, err: ^x11.Error, data: rawptr) {
+	if err == nil && len(syms) > 0 {
+		emit("keysym %d 0x%x", int(uintptr(data)) - 8, syms[0])
+	}
+}
+
 on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 	#partial switch e in ev.data {
 	case x11.Key_Press_Event:
 		emit("key %d pressed keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
+		// The keymap may have changed for this key (non-ASCII type_text).
+		x11.get_keyboard_mapping(conn, e.detail, 1, on_keyboard_mapping, rawptr(uintptr(e.detail)))
 	case x11.Key_Release_Event:
 		emit("key %d released keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
 	case x11.Button_Press_Event:

@@ -24,6 +24,7 @@ BTN_MIDDLE :: u32(0x112)
 Seat :: struct {
 	keymap_fd:      linux.Fd,
 	keymap_size:    int,
+	extra:          Extra_Map, // characters on the extra keys of the current keymap
 	pointers:       [dynamic]^wl.Object,
 	keyboards:      [dynamic]^wl.Object,
 
@@ -48,22 +49,52 @@ Seat :: struct {
 seat: Seat
 
 seat_init :: proc() -> bool {
-	fd, err := linux.memfd_create("autode-keymap", {.CLOEXEC, .ALLOW_SEALING})
-	if err != .NONE {
-		log("memfd_create failed: %v", err)
+	fd, ok := keymap_memfd(KEYMAP_TEXT)
+	if !ok {
 		return false
 	}
-	text := transmute([]u8)string(KEYMAP_TEXT)
-	linux.write(fd, text)
-	zero := [1]u8{0}
-	linux.write(fd, zero[:]) // NUL terminator is part of the keymap size
-	linux.fcntl(fd, linux.F_ADD_SEALS, {.SHRINK, .GROW, .WRITE, .SEAL})
 	seat.keymap_fd = fd
-	seat.keymap_size = len(text) + 1
+	seat.keymap_size = len(KEYMAP_TEXT) + 1
 	seat.px = f64(srv.width / 2)
 	seat.py = f64(srv.height / 2)
 	add_global(&wl.wl_seat_interface, 7, bind_seat)
 	return true
+}
+
+// A sealed memfd with the keymap text and its NUL terminator (part of the size).
+keymap_memfd :: proc(text: string) -> (linux.Fd, bool) {
+	fd, err := linux.memfd_create("autode-keymap", {.CLOEXEC, .ALLOW_SEALING})
+	if err != .NONE {
+		log("memfd_create failed: %v", err)
+		return -1, false
+	}
+	linux.write(fd, transmute([]u8)text)
+	zero := [1]u8{0}
+	linux.write(fd, zero[:])
+	linux.fcntl(fd, linux.F_ADD_SEALS, {.SHRINK, .GROW, .WRITE, .SEAL})
+	return fd, true
+}
+
+// Switch to the keymap with the characters of `m` on the extra keys (see
+// keymap_text) and send it to every keyboard. The modifier state is sent again
+// because clients start a fresh xkb state with a new keymap.
+seat_set_extra_keys :: proc(m: Extra_Map) {
+	if m == seat.extra {
+		return
+	}
+	text := keymap_text(m)
+	fd, ok := keymap_memfd(text)
+	if !ok {
+		return
+	}
+	linux.close(seat.keymap_fd) // queued keymap events hold their own duplicate
+	seat.keymap_fd = fd
+	seat.keymap_size = len(text) + 1
+	seat.extra = m
+	for kb in seat.keyboards {
+		wl.wl_keyboard_send_keymap(kb, u32(wl.Wl_Keyboard_Keymap_Format.xkb_v1), seat.keymap_fd, u32(seat.keymap_size))
+	}
+	send_modifiers()
 }
 
 bind_seat :: proc(client: ^Client, obj: ^wl.Object) {

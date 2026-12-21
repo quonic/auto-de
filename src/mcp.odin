@@ -24,7 +24,7 @@ reduced to the logical size by default (scale 1); pass scale=1 for the full phys
 set_scale changes the output scale while apps run (to test how an app handles a scale change); window positions and sizes stay the same.
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
-instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text supports ASCII.
+instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text types any Unicode text.
 X11-only apps need the server started with --xwayland (get_state.xwayland.state is then not "off"); launch_app x11=true forces an app onto X11.`
 
 Tool :: struct {
@@ -62,7 +62,7 @@ TOOLS := []Tool {
 		"Scroll the mouse wheel by whole steps at the pointer (or x/y / target). dy>0 scrolls down, dx>0 scrolls right.",
 		`{"type":"object","properties":{` + POINT_PROPS + `,"dx":{"type":"integer"},"dy":{"type":"integer"}}}`},
 	{"type_text", "type_text",
-		"Type ASCII text into the focused window (newlines press Enter). delay_ms types one character at a time.",
+		"Type text into the focused window: any Unicode text, including accents, CJK and emoji (newlines press Enter, tabs press Tab; other control characters are refused). delay_ms types one character at a time.",
 		`{"type":"object","properties":{"text":{"type":"string"},"delay_ms":{"type":"integer"}},"required":["text"]}`},
 	{"press_key", "key",
 		"Press and release a key or combination, e.g. \"enter\", \"ctrl+s\", \"alt+f4\", \"ctrl+shift+t\", \"f5\", \"pagedown\".",

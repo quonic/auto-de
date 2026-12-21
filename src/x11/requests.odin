@@ -533,6 +533,34 @@ decode_input_focus :: proc(conn: ^Connection, r: []u8, err: ^Error, cb: rawptr, 
 	(Get_Input_Focus_Callback)(cb)(conn, focus, u8(revert), err, data)
 }
 
+// The keysyms of `count` keycodes from `first`: keysyms_per_keycode per keycode,
+// NoSymbol (0) where a level is empty. `keysyms` is valid during the callback only.
+Get_Keyboard_Mapping_Callback :: #type proc(conn: ^Connection, keysyms_per_keycode: int, keysyms: []u32, err: ^Error, data: rawptr)
+
+get_keyboard_mapping :: proc(conn: ^Connection, first: u8, count: u8, cb: Get_Keyboard_Mapping_Callback, data: rawptr = nil) -> u64 {
+	b := &conn.out_buf
+	start := req_begin(conn, OP_GET_KEYBOARD_MAPPING)
+	append(b, first, count)
+	put_u16(b, 0)
+	seq := req_end(conn, start, true)
+	expect_reply(conn, seq, decode_keyboard_mapping, rawptr(cb), data)
+	return seq
+}
+
+@(private)
+decode_keyboard_mapping :: proc(conn: ^Connection, r: []u8, err: ^Error, cb: rawptr, data: rawptr) {
+	per := 0
+	syms: [dynamic]u32
+	syms.allocator = context.temp_allocator
+	if r != nil {
+		per = int(r[1])
+		for off := 32; off + 4 <= len(r); off += 4 {
+			append(&syms, get_u32(r, off))
+		}
+	}
+	(Get_Keyboard_Mapping_Callback)(cb)(conn, per, syms[:], err, data)
+}
+
 // Disconnect the client that owns `resource`.
 kill_client :: proc(conn: ^Connection, resource: u32) -> u64 {
 	start := req_begin(conn, OP_KILL_CLIENT)

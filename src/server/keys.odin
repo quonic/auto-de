@@ -1,5 +1,6 @@
 package server
 
+import "core:fmt"
 import "core:strconv"
 import "core:strings"
 
@@ -102,6 +103,105 @@ char_to_key :: proc(r: rune) -> (Typed_Key, bool) {
 	}
 	k := ascii_keys[r]
 	return k, k.code != 0
+}
+
+// Non-ASCII typing swaps the keymap: the base US keymap plus extra keys whose
+// only symbol is the character (the wtype trick). It works for every client
+// that reads wl_keyboard.keymap, Xwayland included, and needs no input-method
+// protocol. The extra keys are XKB keycodes <= 255 (the X11 limit) that have
+// no symbols in the base keymap, so no base key ever changes meaning.
+Extra_Key :: struct {
+	name: string, // XKB key name in assets/keymap_us.xkb
+	code: u32,    // evdev code (XKB keycode - 8)
+}
+
+EXTRA_KEYS := [?]Extra_Key {
+	{"AB11", 89}, {"JPCM", 95}, {"I120", 112}, {"AE13", 124}, {"I149", 141},
+	{"I154", 146}, {"I168", 160}, {"I178", 170}, {"I183", 175}, {"I184", 176},
+	{"I219", 211}, {"I222", 214}, {"I230", 222},
+}
+
+// Characters on the extra keys: runes[i] is on EXTRA_KEYS[i].
+Extra_Map :: struct {
+	n:     int,
+	runes: [len(EXTRA_KEYS)]rune,
+}
+
+// Characters type_text can put on an extra key: any Unicode scalar outside
+// ASCII and the C1 controls.
+is_extra_char :: proc(r: rune) -> bool {
+	return r >= 0xa0 && r <= 0x10ffff && !(r >= 0xd800 && r <= 0xdfff)
+}
+
+// Latin-1 characters have legacy keysyms equal to the code point, which old
+// X clients understand best; the rest use Unicode keysyms (0x01000000 + code point).
+char_keysym :: proc(r: rune) -> u32 {
+	return r <= 0xff ? u32(r) : 0x0100_0000 | u32(r)
+}
+
+// One key press of a typing plan. Before the key, the keymap must become
+// maps[set_map] (set_map = -1: keep the current one).
+Plan_Key :: struct {
+	key:     Typed_Key,
+	set_map: int,
+}
+
+// Turn text into key presses. Non-ASCII characters go on extra keys in order of
+// first use; when a character does not fit, a new map starts at that point.
+// Returns the first character it cannot type when ok=false.
+plan_typing :: proc(text: string, allocator := context.temp_allocator) -> (keys: []Plan_Key, maps: []Extra_Map, bad: rune, ok: bool) {
+	out := make([dynamic]Plan_Key, 0, len(text), allocator)
+	ms := make([dynamic]Extra_Map, allocator)
+	for r in text {
+		if k, typeable := char_to_key(r); typeable {
+			append(&out, Plan_Key{k, -1})
+			continue
+		}
+		if !is_extra_char(r) {
+			return nil, nil, r, false
+		}
+		set_map := -1
+		if len(ms) == 0 || len(EXTRA_KEYS) == ms[len(ms) - 1].n && extra_index(ms[len(ms) - 1], r) < 0 {
+			append(&ms, Extra_Map{})
+			set_map = len(ms) - 1
+		}
+		m := &ms[len(ms) - 1]
+		i := extra_index(m^, r)
+		if i < 0 {
+			i = m.n
+			m.runes[i] = r
+			m.n += 1
+		}
+		append(&out, Plan_Key{{EXTRA_KEYS[i].code, false}, set_map})
+	}
+	return out[:], ms[:], 0, true
+}
+
+extra_index :: proc(m: Extra_Map, r: rune) -> int {
+	for i in 0 ..< m.n {
+		if m.runes[i] == r {
+			return i
+		}
+	}
+	return -1
+}
+
+// The base keymap with the characters of `m` on the extra keys.
+keymap_text :: proc(m: Extra_Map, allocator := context.temp_allocator) -> string {
+	if m.n == 0 {
+		return KEYMAP_TEXT
+	}
+	base := KEYMAP_TEXT
+	// The symbols section ends with its modifier_map lines.
+	at := strings.index(base, "\tmodifier_map Shift")
+	assert(at > 0, "keymap has no modifier_map")
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, base[:at])
+	for i in 0 ..< m.n {
+		fmt.sbprintf(&b, "\tkey <%s> {{\t[ 0x%x ] }};\n", EXTRA_KEYS[i].name, char_keysym(m.runes[i]))
+	}
+	strings.write_string(&b, base[at:])
+	return strings.to_string(b)
 }
 
 // Parse a key name: a named key ("enter", "f5"), a single character ("a", "7"),

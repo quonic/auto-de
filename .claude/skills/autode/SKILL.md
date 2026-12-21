@@ -87,9 +87,10 @@ Never act without a wait after a launch, a click or typing. Apps redraw asynchro
   `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`,
   `right`, `f1`...`f12`, `ctrl`, `shift`, `alt`, `super`, `menu`, and punctuation names
   (`minus`, `equal`, `comma`, `period`, `slash`, `semicolon`, ...).
-- `type_text text="..."` types ASCII with a US layout. Newlines press Enter. It types into the
-  window that has keyboard focus, so click the field first.
-- Non-ASCII text: `clipboard_set text="..."`, then `key combo=ctrl+v`.
+- `type_text text="..."` types any Unicode text (accents, CJK, emoji). Newlines press Enter. It
+  types into the window that has keyboard focus, so click the field first.
+- If an app shows wrong characters for non-ASCII text (it reads raw key codes), paste
+  instead: `clipboard_set text="..."`, then `key combo=ctrl+v`.
 - If a modifier seems stuck after `key_down`, run `release_all`.
 
 ## 5. Waits

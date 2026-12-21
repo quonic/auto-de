@@ -16,6 +16,7 @@ Step_Kind :: enum {
 	Key,
 	Scroll,
 	Wait,
+	Keymap, // install maps[code] (non-ASCII typing)
 }
 
 Step :: struct {
@@ -32,6 +33,7 @@ Job :: struct {
 	id_json:     string,
 	steps:       [dynamic]Step,
 	pos:         int,
+	maps:        [dynamic]Extra_Map, // for .Keymap steps
 	result_json: string, // reply when done ("" = pointer state)
 }
 
@@ -72,6 +74,10 @@ job_begin :: proc(req: ^Request) -> ^Job {
 job_move :: proc(j: ^Job, x, y: f64) { append(&j.steps, Step{kind = .Move, x = x, y = y}) }
 job_button :: proc(j: ^Job, b: u32, pressed: bool) { append(&j.steps, Step{kind = .Button, code = b, pressed = pressed}) }
 job_key :: proc(j: ^Job, code: u32, pressed: bool) { append(&j.steps, Step{kind = .Key, code = code, pressed = pressed}) }
+job_keymap :: proc(j: ^Job, m: Extra_Map) {
+	append(&j.steps, Step{kind = .Keymap, code = u32(len(j.maps))})
+	append(&j.maps, m)
+}
 job_wait :: proc(j: ^Job, ms: int) {
 	if ms > 0 {
 		append(&j.steps, Step{kind = .Wait, ms = ms})
@@ -101,6 +107,8 @@ run_jobs :: proc() {
 				keyboard_key(st.code, st.pressed)
 			case .Scroll:
 				pointer_scroll(st.dx, st.dy)
+			case .Keymap:
+				seat_set_extra_keys(j.maps[st.code])
 			case .Wait:
 				// Flush what we have so the client can react while we wait.
 				after_dispatch()
@@ -120,6 +128,7 @@ run_jobs :: proc() {
 		}
 		ordered_remove(&jobs, 0)
 		delete(j.steps)
+		delete(j.maps)
 		delete(j.id_json)
 		delete(j.result_json)
 		free(j)

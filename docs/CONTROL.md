@@ -103,11 +103,20 @@ The keymap is US English. Key repeat is off.
 |--------|------------|-------|
 | `key` | `combo`: a [key name](#key-names) or keys joined with `+`, for example `ctrl+shift+t`, `alt+f4`, `enter` | *ok* |
 | `key_down`, `key_up` | `key`: one key name | *ok* |
-| `type_text` | `text` (ASCII; `\n` presses Enter), `delay_ms?` (pause after each character) | `{typed}`: the number of characters. Non-ASCII text is rejected before anything is typed |
+| `type_text` | `text` (Unicode; `\n` presses Enter, `\t` Tab), `delay_ms?` (pause after each character) | `{typed}`: the number of characters. Text with another control character is rejected before anything is typed |
 | `release_all` | none | *ok*. Releases all held keys and buttons |
 
-To enter non-ASCII text, put it on the clipboard with `clipboard_set` and paste it with
-`key combo=ctrl+v`.
+`type_text` types ASCII with the US keys (with Shift where needed). For any other character
+it switches the keymap first: the US keymap plus up to 13 extra keys, each with one character
+from the text as its only symbol (`é` -> keysym `0xe9`, `Ж` -> `0x1000416`). Then it presses
+those keys. The new keymap goes to every client (`wl_keyboard.keymap`, Xwayland included)
+before the first key that needs it. A text with more than 13 different non-ASCII characters
+switches again where the next one does not fit. The US keys never change, so `key` and
+`key_down` work as before. The keymap stays in place until a text needs other characters, so
+repeating the same text does not switch again. The extra keys use evdev codes 89, 95, 112,
+124, 141, 146, 160, 170, 175, 176, 211, 214 and 222 (keys without symbols in the US keymap).
+An app that ignores keymap changes or reads raw key codes gets the wrong characters. For such
+apps, put the text on the clipboard with `clipboard_set` and paste it with `key combo=ctrl+v`.
 
 ## Windows
 
