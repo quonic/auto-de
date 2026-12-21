@@ -94,7 +94,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 - wl_shm pools are mmapped and remapped on resize. SIGBUS from a truncated pool is guarded the usual way: a SIGBUS handler maps zero pages.
 - xdg-shell: wm_base ping/pong, toplevel configure/ack, min/max size, maximize/minimize/fullscreen requests, popups with a simplified positioner (anchor/gravity plus flip/slide constraint adjustment inside the output), popup grabs.
 - xdg-decoration: prefer server-side, so we draw Win95-style frames. Apps with their own decorations (GTK) still get a taskbar entry, focus, and a thin focus frame.
-- wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop in a basic form.
+- wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop between Wayland apps (version 3: actions, icons, finish) and `drop` from automation (`dnd.odin`).
 - Output: one fixed-size wl_output, 60 Hz. Scale 1 to 4, integer or fractional (Milestone 10).
 
 **Input**

@@ -428,4 +428,5 @@ render_frame :: proc() {
 		}
 	}
 	shell_draw_start_menu(cv)
+	drag_draw_icon(cv)
 }

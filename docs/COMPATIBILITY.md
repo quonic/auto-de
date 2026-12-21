@@ -6,7 +6,7 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
 |-----|---------|-------------|-------------|-------|
 | gtk3-demo | GTK 3 | wl_shm | client (CSD) | Header-bar drag moves the window (paced `mouse_drag`); popup menus positioned correctly |
 | adwaita-1-demo | GTK 4.24 + libadwaita | linux-dmabuf (GPU) | client (CSD) | Needs `GSK_RENDERER=ngl` (or `gl`, `cairo`) in `launch` env: the default Vulkan renderer fails, see [known limitations](#known-limitations) |
-| KWrite / Kate | Qt 6 | wl_shm | server | Typing, copy/paste via clipboard both directions |
+| KWrite / Kate | Qt 6 | wl_shm | server | Typing, copy/paste via clipboard both directions, drag-and-drop of text and files (from Dolphin or `drop`) |
 | Konsole | Qt 6 | wl_shm | server | |
 | Alacritty | winit + EGL | linux-dmabuf (GPU) | server | Linear dmabufs; `LIBGL_ALWAYS_SOFTWARE=1` forces wl_shm |
 | kitty | GLFW + EGL | linux-dmabuf (GPU) | server | |
@@ -103,7 +103,15 @@ Magnified is the default; native is `--xwayland-native` (see
   (some games and remote-desktop clients) gets the wrong characters. Paste such text with
   `clipboard_set` + `ctrl+v`. There is no input method (IME), so compose and preedit
   behavior cannot be tested.
-- **No drag-and-drop** between apps (`start_drag` is cancelled), no touch, no tablets.
+- **Drag-and-drop** works between Wayland apps (checked: KWrite to KWrite text, Dolphin to
+  KWrite files, gtk3-demo entries, `drop` into KWrite and GTK 3). X11 windows take no drops
+  and their drags do not reach Wayland windows, because XDND is not bridged; a drag between
+  two X apps stays inside Xwayland (not tested). Qt does not call `wl_data_offer.finish` when
+  the app ignores the drop event (KWrite opening a dropped file), so `drop` replies
+  `"finished": false` after its timeout although the file opened. A Qt window behind a modal
+  dialog refuses drops. No keyboard modifiers change the action (Shift for move), and Escape
+  does not cancel a drag.
+- No touch, no tablets.
 - **Single output, one scale.** Output scales 1 to 4 (`--scale`), integer or fractional, for
   the whole session: no per-output or per-window scale. See
   [USAGE.md](USAGE.md#hidpi-output-scale).

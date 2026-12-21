@@ -24,6 +24,7 @@ register_methods :: proc() {
 	register_window_methods()
 	register_wait_methods()
 	register_record_methods()
+	register_dnd_methods()
 }
 
 method_ping :: proc(req: ^Request) {
@@ -94,6 +95,8 @@ State_Info :: struct {
 		modifiers: []string,
 		keys_down: string,
 	},
+	drag:      Maybe(Drag_Info), // running drag-and-drop, null when none
+	last_drop: Maybe(Last_Drop), // the last drag-and-drop that ended, null before the first
 	xwayland:  struct {
 		display: string, // ":N", "" when off
 		state:   string, // off | listening | starting | ready | failed
@@ -153,6 +156,8 @@ method_get_state :: proc(req: ^Request) {
 	if w := window_of_surface(seat.kb_focus); w != nil { st.keyboard.window_id = w.id }
 	st.keyboard.modifiers = modifier_names()
 	st.keyboard.keys_down = key_list_string()
+	st.drag = drag_info()
+	st.last_drop = last_drop_info()
 	reply(req, st)
 }
 

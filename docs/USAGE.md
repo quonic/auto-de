@@ -96,7 +96,7 @@ Every automated step follows the same pattern:
 3. **Let it settle**: `autode ctl wait_for_idle quiet_ms=300`.
 4. **Look**: `autode ctl --out shot.png screenshot`, or `autode ctl get_state` for exact
    geometry and ids.
-5. **Act**: `mouse_click`, `type_text`, `key`, `scroll`, `mouse_drag`.
+5. **Act**: `mouse_click`, `type_text`, `key`, `scroll`, `mouse_drag`, `drop`.
 6. **Wait again**, then check the result with a screenshot or `get_state`.
 
 Apps redraw asynchronously. Always wait after a launch, a click or typing, before you look.
@@ -342,6 +342,30 @@ autode ctl wait_for_window app_id=XTerm
   names are mime types (`text/html`, `image/png`, ...) pass through unchanged. Large
   transfers (INCR) work in both directions. The `PRIMARY` selection (select and middle-click)
   is not shared.
+
+## Drag and drop
+
+Drag between Wayland apps with the mouse, slowly enough for the toolkit to start its drag and
+accept the drop, then read the result from `get_state.last_drop`:
+
+```sh
+autode ctl mouse_drag x1=120 y1=86 x2=900 y2=500 steps=20 duration_ms=800
+autode ctl get_state      # "last_drop": {"result": "finished", "mime": "text/plain", "action": "copy", ...}
+```
+
+`get_state.drag` shows a running drag (between `mouse_down` and `mouse_up`): which window is
+under the pointer and whether it accepted. To drop something that does not come from an app on
+the desktop, such as files from a file manager, use `drop`:
+
+```sh
+autode ctl drop x=300 y=300 text="hello"
+autode ctl drop '{"x":300,"y":300,"files":["/home/me/report.pdf"]}'   # text/uri-list
+autode ctl drop '{"target":"window.3","mime":"text/html","data":"<b>hi</b>","action":"move"}'
+```
+
+It replies when the app has taken the data: `{"dropped": true, "finished": true, "mime":
+"text/uri-list", "action": "copy", "window_id": 3}`. Only Wayland windows take drops. See
+[CONTROL.md](CONTROL.md#drag-and-drop).
 
 ## Record video
 

@@ -10,6 +10,7 @@ Role :: enum {
 	Cursor,
 	Subsurface,
 	Xwayland, // an X11 window's surface, see Surface.xwl_serial
+	Dnd_Icon, // drag-and-drop icon (dnd.odin)
 }
 
 Surface :: struct {
@@ -177,8 +178,11 @@ surface_requests := wl.Wl_Surface_Requests {
 		s := surface_from(obj)
 		s.p_buffer = buffer == nil ? nil : (^Buffer)(buffer.data)
 		s.p_attached = true
-		s.p_dx = x
-		s.p_dy = y
+		if obj.version < 5 {
+			// Since version 5 x, y must be 0 and offset moves the surface: keep its value.
+			s.p_dx = x
+			s.p_dy = y
+		}
 	},
 	damage = proc(obj: ^wl.Object, x: i32, y: i32, width: i32, height: i32) {},
 	damage_buffer = proc(obj: ^wl.Object, x: i32, y: i32, width: i32, height: i32) {},
@@ -268,6 +272,8 @@ surface_commit :: proc(s: ^Surface) {
 		xdg_surface_commit(s.xdg)
 	case .Xwayland:
 		xwayland_surface_commit(s)
+	case .Dnd_Icon:
+		dnd_icon_commit(s)
 	case .None, .Cursor, .Subsurface:
 	}
 	damage_all()

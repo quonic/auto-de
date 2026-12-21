@@ -35,6 +35,9 @@ JSON socket, or from an AI agent through its built-in MCP server.
   (`wp_fractional_scale_v1`, `xdg_output`), and `set_scale` changes the scale while apps run.
   Scripts keep their logical coordinates; screenshots have the physical pixels, so tests see
   blurry text, wrong sizes and wrong click positions.
+- **Clipboard and drag-and-drop.** Copy, paste and drag between apps like on a real desktop,
+  and set the clipboard or drop text and files onto a window from a script (`clipboard_set`,
+  `drop`).
 - **Built-in waits.** `wait_for_window`, `wait_for_idle` (ignores blinking carets),
   `wait_for_change` and `wait_for_stable` replace `sleep` in your tests.
 - **AI-agent ready.** `autode mcp` is an MCP stdio server that starts its own session. Add it

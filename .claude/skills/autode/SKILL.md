@@ -21,7 +21,7 @@ Bash). Both use the same control methods. MCP tool names differ from some method
 | `move_window` / `resize_window` | `move` / `resize` |
 
 Other names are the same (`screenshot`, `get_state`, `type_text`, `wait_for_*`, `clipboard_*`,
-`start_menu`, `app_output`). Only ctl has `set_clock`, `record_start`, `record_stop`,
+`drop`, `start_menu`, `app_output`). Only ctl has `set_clock`, `record_start`, `record_stop`,
 `key_down`, `key_up`, `release_all`, `ping` and `quit`.
 
 ## 1. Start a session (CLI path)
@@ -121,7 +121,10 @@ timeout, take a screenshot to find out why before you try again.
   session log `dmabuf import failed: mmap failed: EPERM`): launch it with `env={"GSK_RENDERER":"ngl"}` (its Vulkan renderer makes buffers the CPU
   cannot read).
 - The app shows the user's own profile or data: use `isolate_home=true`.
-- Drag-and-drop between apps, touch, tablets and multiple monitors are not supported. See
+- Drag-and-drop works between Wayland apps: `drag` (`mouse_drag`) with enough `steps` and
+  `duration_ms`, then check `get_state.last_drop.result` (`finished`). `drop` drops text,
+  files or other data from outside onto a window. X11 windows take no drops.
+- Touch, tablets and multiple monitors are not supported. See
   `docs/COMPATIBILITY.md` for app-specific notes.
 
 ## 7. Testing at HiDPI
