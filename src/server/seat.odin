@@ -165,11 +165,11 @@ pointer_requests := wl.Wl_Pointer_Requests {
 			return
 		}
 		s.role = .Cursor
-		surface_enter_output(s) // cursor surfaces follow the output scale too
 		seat.cursor_surface = s
 		seat.cursor_hidden = false
 		seat.cursor_hot_x = int(hotspot_x)
 		seat.cursor_hot_y = int(hotspot_y)
+		outputs_sweep() // cursor surfaces follow the output scale too
 	},
 	release = proc(obj: ^wl.Object) {},
 }
@@ -332,9 +332,9 @@ pointer_set_focus :: proc(s: ^Surface) {
 
 // Move the pointer to a screen position and notify clients.
 pointer_move_to :: proc(x, y: f64) {
-	d := desktop_rect()
-	seat.px = clamp(x, f64(d.x), f64(d.x + d.w - 1))
-	seat.py = clamp(y, f64(d.y), f64(d.y + d.h - 1))
+	// A point outside every output (a gap, or beyond the layout) moves to the
+	// nearest point of the nearest output.
+	_, seat.px, seat.py = output_nearest(x, y)
 	if drag.kind != .None {
 		drag_update() // the drag has the pointer (dnd.odin)
 		return

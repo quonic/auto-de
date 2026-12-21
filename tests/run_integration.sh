@@ -565,6 +565,88 @@ ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status (set_scale)"
 SERVER_PID=
 
+echo "test: two outputs (layout, enter/leave, placement, maximize, fullscreen, popups, captures)"
+for bad in "--output 640x480 --output 320x240+100+0:overlaps" "--output 640x480+10+0:start at x 0" \
+		"--output 640x480 --output 320x240+700+-5:negative" "--size 640x480 --output 320x240:not both" \
+		"--output 640x480@2 --output 320x240:mixed output scales" "--output 64x48:invalid output"; do
+	OUT=$("$AUTODE" run ${bad%%:*} 2>&1) && fail "layout ${bad%%:*} must fail"
+	grep -q "${bad#*:}" <<< "$OUT" || fail "layout ${bad%%:*}: $OUT"
+done
+"$AUTODE" run --output 640x480 --output 320x240 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+grep -q 'AUTODE_READY .* outputs=2' "$WORK/server.out" || fail "no outputs=2 in the ready line"
+state_is "[(o['name'], o['x'], o['y'], o['width'], o['height'], o['primary']) for o in d['outputs']] == [('AUTODE-1', 0, 0, 640, 480, True), ('AUTODE-2', 640, 0, 320, 240, False)] and d['output']['width'] == 640" \
+	|| fail "get_state outputs"
+state_is "[(e['x'], e['y'], e['width'], e['height']) for e in d['elements'] if e['id'] == 'desktop.AUTODE-2'] == [(640, 0, 320, 240)]" || fail "desktop.AUTODE-2 element"
+# A new window opens on the output with the pointer (the primary output's center at first).
+MA=$(launch_pid "{\"command\":[\"$CLIENT\",\"--popup\",\"--title\",\"MonA\"]}")
+ctl wait_for_window title=MonA match=exact >/dev/null || fail "MonA window"
+wait_output "$MA" 'surface_enter AUTODE-1' || fail "MonA did not enter AUTODE-1"
+[[ $(ctl app_output pid="$MA" stream=stdout | grep -o 'output_mode' | wc -l) == 2 ]] || fail "MonA did not get two wl_outputs"
+ctl mouse_move x=800 y=100 >/dev/null
+MB=$(launch_pid "{\"command\":[\"$CLIENT\",\"--size\",\"200x150\",\"--title\",\"MonB\"]}")
+ctl wait_for_window title=MonB match=exact >/dev/null || fail "MonB window"
+wait_output "$MB" 'surface_enter AUTODE-2' || fail "MonB did not enter AUTODE-2"
+state_is "(win(1)['x'], win(1)['y'], win(1)['output']) == (16, 16, 'AUTODE-1') and (win(2)['x'], win(2)['y'], win(2)['output']) == (656, 16, 'AUTODE-2')" \
+	|| fail "per-output cascade placement"
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+# The whole desktop: both outputs, black beside the smaller one.
+check_golden outputs_two_desktop
+ctl screenshot output=AUTODE-2 | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['x'],r['y'],r['width'],r['height'])==(640,0,320,240) else 1)" || fail "screenshot of AUTODE-2"
+OUT=$(ctl screenshot output=AUTODE-9 2>&1) && fail "unknown output must fail"
+grep -q 'no output AUTODE-9' <<< "$OUT" || fail "unknown output error: $OUT"
+OUT=$(ctl screenshot '{"output":"AUTODE-2","window_id":1}' 2>&1) && fail "output with window_id must fail"
+grep -q 'output cannot be combined' <<< "$OUT" || fail "output with window_id error: $OUT"
+ctl wait_for_change '{"output":"AUTODE-2","timeout_ms":200}' >/dev/null 2>&1 && fail "wait_for_change: static output"
+ctl record_start "{\"path\":\"$WORK/rec_out.y4m\",\"output\":\"AUTODE-2\"}" | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['x'],r['y'],r['width'],r['height'])==(640,0,320,240) else 1)" || fail "record_start output"
+sleep 0.2
+ctl record_stop >/dev/null || fail "record_stop output"
+# Across both outputs: enter AUTODE-2 too; moved to AUTODE-2: leave AUTODE-1.
+ctl move window_id=1 x=500 y=16 >/dev/null
+wait_output "$MA" 'surface_enter AUTODE-2' || fail "MonA across both outputs did not enter AUTODE-2"
+ctl move window_id=1 output=AUTODE-2 x=0 y=0 >/dev/null
+wait_output "$MA" 'surface_leave AUTODE-1' || fail "MonA moved to AUTODE-2 did not leave AUTODE-1"
+state_is "(win(1)['x'], win(1)['y'], win(1)['output']) == (640, 0, 'AUTODE-2')" || fail "move to output"
+ctl move window_id=1 x=300 y=16 >/dev/null
+# Maximize uses the window's output: the work area above the taskbar on the primary.
+ctl maximize window_id=1 >/dev/null
+ctl maximize window_id=2 >/dev/null
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+state_is "(win(1)['x'], win(1)['y'], win(1)['width'], win(1)['height']) == (0, 0, 640, 452) and (win(2)['x'], win(2)['y'], win(2)['width'], win(2)['height']) == (640, 0, 320, 240)" \
+	|| fail "maximize per output"
+ctl move window_id=2 output=AUTODE-1 >/dev/null
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+state_is "(win(2)['x'], win(2)['y'], win(2)['width'], win(2)['height'], win(2)['maximized']) == (0, 0, 640, 452, True)" || fail "maximized window moved to the primary"
+ctl restore window_id=1 >/dev/null
+ctl restore window_id=2 >/dev/null
+# Fullscreen on a given output; on the primary it hides the taskbar.
+MF=$(launch_pid "{\"command\":[\"$CLIENT\",\"--fullscreen\",\"AUTODE-2\",\"--title\",\"MonF\"]}")
+ctl wait_for_window title=MonF match=exact >/dev/null || fail "MonF window"
+wait_output "$MF" 'configure 320 240 \[fullscreen' || fail "MonF fullscreen configure"
+state_is "(win(3)['x'], win(3)['y'], win(3)['width'], win(3)['height'], win(3)['fullscreen'], win(3)['output']) == (640, 0, 320, 240, True, 'AUTODE-2')" || fail "fullscreen on AUTODE-2"
+state_is "'taskbar' in [e['id'] for e in d['elements']]" || fail "taskbar hidden by a fullscreen window on another output"
+launch_pid "{\"command\":[\"$CLIENT\",\"--fullscreen\",\"AUTODE-1\",\"--title\",\"MonF1\"]}" >/dev/null
+ctl wait_for_window title=MonF1 match=exact >/dev/null || fail "MonF1 window"
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+state_is "(win(4)['x'], win(4)['y'], win(4)['width'], win(4)['height']) == (0, 0, 640, 480) and 'taskbar' not in [e['id'] for e in d['elements']]" || fail "fullscreen on the primary"
+ctl restore window_id=4 >/dev/null
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+state_is "not win(4)['fullscreen'] and (win(4)['x'], win(4)['y']) == (40, 40) and 'taskbar' in [e['id'] for e in d['elements']]" || fail "restore from fullscreen"
+ctl close window_id=4 >/dev/null
+ctl close window_id=3 >/dev/null
+# The pointer cannot get lost below the smaller output: nearest point of the nearest output.
+ctl mouse_move x=900 y=400 >/dev/null
+state_is "(d['pointer']['x'], d['pointer']['y']) == (900, 239)" || fail "pointer clamp to the nearest output"
+# A popup near the right edge of AUTODE-1 flips instead of crossing onto AUTODE-2.
+ctl move window_id=1 x=300 y=16 >/dev/null
+ctl focus window_id=1 >/dev/null
+ctl mouse_click x=600 y=100 button=right >/dev/null
+wait_output "$MA" 'popup_configure 176 62 120 90' || fail "popup not flipped at the edge of its output"
+ctl quit >/dev/null
+wait "$SERVER_PID" || fail "server exit status (two outputs)"
+SERVER_PID=
+
 # X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.
 x_hello() {
 	python3 -I - "$1" "${2:-fs}" <<'PY'
@@ -1066,6 +1148,27 @@ PY
 	printf '[session]\nxwayland_scale = sharp\n' > "$WORK/bad.ini"
 	BAD=$("$AUTODE" run --config "$WORK/bad.ini" 2>&1) && fail "invalid xwayland_scale accepted"
 	grep -q 'xwayland_scale must be native or magnified' <<< "$BAD" || fail "no error for an invalid xwayland_scale"
+
+	echo "test: Xwayland with two outputs (RandR monitors, placement, fullscreen)"
+	"$AUTODE" run --output 640x480 --output 320x240 --quiet --xwayland --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+	SERVER_PID=$!
+	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+	XR=$(launch_pid '{"command":["./build/x11_client","--randr","--title","XMon1"],"x11":true}')
+	ctl wait_for_window title=XMon1 match=exact timeout_ms=10000 >/dev/null || fail "XMon1 window"
+	for expect in 'screen 960 480' 'monitor AUTODE-1 0 0 640 480' 'monitor AUTODE-2 640 0 320 240'; do
+		wait_output "$XR" "$expect" || fail "x11_client --randr: $expect"
+	done
+	ctl mouse_move x=800 y=100 >/dev/null
+	launch_pid '{"command":["./build/x11_client","--size","200x150","--title","XMon2"],"x11":true}' >/dev/null
+	ctl wait_for_window title=XMon2 match=exact timeout_ms=5000 >/dev/null || fail "XMon2 window"
+	state_is "(win(2)['x'], win(2)['y'], win(2)['output']) == (656, 16, 'AUTODE-2')" || fail "X window placed on the output with the pointer"
+	launch_pid '{"command":["./build/x11_client","--fullscreen","--title","XMonF"],"x11":true}' >/dev/null
+	ctl wait_for_window title=XMonF match=exact timeout_ms=5000 >/dev/null || fail "XMonF window"
+	ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+	state_is "(win(3)['x'], win(3)['y'], win(3)['width'], win(3)['height'], win(3)['fullscreen'], win(3)['output']) == (640, 0, 320, 240, True, 'AUTODE-2')" || fail "X fullscreen on the output with the pointer"
+	ctl quit >/dev/null
+	wait "$SERVER_PID" || fail "server exit status (Xwayland with two outputs)"
+	SERVER_PID=
 
 	echo "test: Xwayland that fails to start"
 	mkdir -p "$WORK/fakebin"

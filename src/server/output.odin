@@ -5,20 +5,25 @@
 // the parts of the framebuffers that an area covers. Each output is one wl_output
 // global and has one zxdg_output_v1 per client that asks. See docs/PLAN.md, milestone 11.
 //
-// There is one output today (the primary, at (0, 0)); 11.2 adds more.
+// The layout is fixed at startup (--output, [output.N]); 11.3 adds hotplug.
 package server
 
 import "core:fmt"
 import "autode:render"
 import wl "autode:wl"
 
+// A set of outputs, by Output.slot.
+Output_Set :: bit_set[0 ..< MAX_OUTPUTS]
+
 Output :: struct {
 	name:           string,      // AUTODE-1 ...
+	slot:           int,         // index in an Output_Set (free slots are reused)
 	rect:           render.Rect, // logical, in the global space
 	scale120:       int,         // in 120ths (120 = 1); see scale.odin
-	phys_w, phys_h: int,         // physical size: the framebuffer
+	phys_w, phys_h: int,         // physical size: the framebuffer (output_phys_rect's size)
 	fb:             render.Image,
 	damaged:        bool,
+	cascade:        int,         // the next cascade step of a new window on this output
 	binds:          [dynamic]^wl.Object, // the wl_output objects of all clients
 	xdg_outputs:    [dynamic]^wl.Object, // their zxdg_output_v1 objects (data: the wl_output, nil once destroyed)
 }
@@ -27,13 +32,64 @@ Output :: struct {
 output_create :: proc(rect: render.Rect, scale120: int) -> ^Output {
 	o := new(Output)
 	o.name = fmt.aprintf("AUTODE-%d", len(srv.outputs) + 1)
+	used: Output_Set
+	for x in srv.outputs {
+		used += {x.slot}
+	}
+	for (o.slot in used) {
+		o.slot += 1
+	}
 	o.rect = rect
 	o.scale120 = scale120
-	o.phys_w, o.phys_h = render.to_phys(rect.w, scale120), render.to_phys(rect.h, scale120)
+	pr := output_phys_rect(o)
+	o.phys_w, o.phys_h = pr.w, pr.h
 	o.fb = render.image_make(o.phys_w, o.phys_h)
 	o.damaged = true
 	append(&srv.outputs, o)
 	return o
+}
+
+MAX_OUTPUTS :: 16
+
+// Place the outputs of a layout and check its rules. An output without a position
+// goes to the right of the previous one, top-aligned; one without a scale gets
+// default_scale120. Rules: no overlaps, no negative positions, and the layout starts at
+// x 0 and y 0 (Xwayland's X screen starts at (0, 0)). Gaps are allowed. Until 11.6
+// every output has the same scale.
+output_layout :: proc(specs: []Output_Spec, default_scale120: int) -> (rects: []render.Rect, scales: []int, err: string) {
+	if len(specs) == 0 || len(specs) > MAX_OUTPUTS {
+		return nil, nil, fmt.tprintf("a layout has 1 to %d outputs", MAX_OUTPUTS)
+	}
+	rects = make([]render.Rect, len(specs), context.temp_allocator)
+	scales = make([]int, len(specs), context.temp_allocator)
+	min_x, min_y := max(int), max(int)
+	for sp, i in specs {
+		r := render.Rect{0, 0, sp.w, sp.h}
+		if sp.has_pos {
+			r.x, r.y = sp.x, sp.y
+		} else if i > 0 {
+			p := rects[i - 1]
+			r.x, r.y = p.x + p.w, p.y
+		}
+		if r.x < 0 || r.y < 0 {
+			return nil, nil, fmt.tprintf("AUTODE-%d: position must not be negative", i + 1)
+		}
+		for q, j in rects[:i] {
+			if !render.rect_empty(render.rect_intersect(r, q)) {
+				return nil, nil, fmt.tprintf("AUTODE-%d overlaps AUTODE-%d", i + 1, j + 1)
+			}
+		}
+		rects[i] = r
+		scales[i] = sp.scale120 > 0 ? sp.scale120 : default_scale120
+		if scales[i] != scales[0] {
+			return nil, nil, "mixed output scales not supported yet"
+		}
+		min_x, min_y = min(min_x, r.x), min(min_y, r.y)
+	}
+	if min_x != 0 || min_y != 0 {
+		return nil, nil, "the layout must start at x 0 and y 0"
+	}
+	return rects, scales, ""
 }
 
 // Free an output that is no longer in srv.outputs (its wl_output objects are gone).
@@ -53,13 +109,15 @@ primary_output :: proc() -> ^Output {
 // rect stays). The caller tells the clients (scale.odin, change_scale).
 output_set_scale :: proc(o: ^Output, scale120: int) {
 	o.scale120 = scale120
-	o.phys_w, o.phys_h = render.to_phys(o.rect.w, scale120), render.to_phys(o.rect.h, scale120)
+	pr := output_phys_rect(o)
+	o.phys_w, o.phys_h = pr.w, pr.h
 	render.image_resize(&o.fb, o.phys_w, o.phys_h)
 	o.damaged = true
 }
 
-// The output's rect in physical pixels at its scale. Its framebuffer pixel (0, 0) is
-// at the top-left of this rect.
+// The output's rect in physical pixels at its scale, through its edges, so outputs
+// side by side tile in physical space. Its framebuffer is this size, and its pixel
+// (0, 0) is at the top-left of this rect.
 output_phys_rect :: proc(o: ^Output) -> render.Rect {
 	return render.to_phys_rect(o.rect, o.scale120)
 }
@@ -151,14 +209,57 @@ capture_canvas :: proc(img: ^render.Image, phys_area: render.Rect, scale120: int
 // wl_output
 // ---------------------------------------------------------------------------
 
+// The output with this name, or nil.
+find_output :: proc(name: string) -> ^Output {
+	for o in srv.outputs {
+		if o.name == name {
+			return o
+		}
+	}
+	return nil
+}
+
+// The "output" parameter of a request: (nil, true) when absent; on an unknown name
+// it replies with an error and returns ok = false.
+output_param :: proc(req: ^Request) -> (o: ^Output, ok: bool) {
+	name, has := param_string(req, "output")
+	if !has {
+		return nil, true
+	}
+	if o = find_output(name); o == nil {
+		reply_error(req, fmt.tprintf("no output %s", name))
+		return nil, false
+	}
+	return o, true
+}
+
+// The capture area of a request with an "output" parameter: the output's rect. ok =
+// false after an error reply (unknown name, or output together with window_id or
+// region). has = false when the parameter is absent.
+output_area_param :: proc(req: ^Request) -> (area: render.Rect, has, ok: bool) {
+	o, found := output_param(req)
+	if !found {
+		return {}, false, false
+	}
+	if o == nil {
+		return {}, false, true
+	}
+	_, has_w := param_int(req, "window_id")
+	_, has_r := param_object(req, "region")
+	if has_w || has_r {
+		reply_error(req, "output cannot be combined with window_id or region")
+		return {}, false, false
+	}
+	return o.rect, true, true
+}
+
 // The output a wl_output object is bound to.
 output_of :: proc(obj: ^wl.Object) -> ^Output {
 	return (^Output)(obj.data)
 }
 
 bind_output :: proc(client: ^Client, obj: ^wl.Object) {
-	o := primary_output() // 11.2: one global per output
-	obj.data = o
+	o := output_of(obj) // set from the global (registry bind)
 	obj.handlers = &output_requests
 	obj.on_destroy = proc(obj: ^wl.Object) {
 		if o := output_of(obj); o != nil {
@@ -186,7 +287,7 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 	}
 	// Surfaces of this client that are on the output already enter the new output too.
 	for s in srv.surfaces {
-		if s.client == client && s.entered {
+		if s.client == client && o.slot in s.entered {
 			wl.wl_surface_send_enter(s.obj, obj)
 		}
 	}
@@ -235,6 +336,157 @@ output_send_change :: proc(o: ^Output) {
 	for xo in o.xdg_outputs {
 		if xo.data == nil {
 			xdg_output_send(o, xo)
+		}
+	}
+}
+
+// The output at a logical point, or nil (a gap or outside the layout).
+output_at :: proc(x, y: int) -> ^Output {
+	for o in srv.outputs {
+		if render.rect_contains(o.rect, x, y) {
+			return o
+		}
+	}
+	return nil
+}
+
+// The output nearest to a logical point (the one that contains it, if any), and the
+// nearest point of that output. On a tie the output listed first wins.
+output_nearest :: proc(x, y: f64) -> (^Output, f64, f64) {
+	best: ^Output
+	bx, by, bd := x, y, max(f64)
+	for o in srv.outputs {
+		r := o.rect
+		cx := clamp(x, f64(r.x), f64(r.x + r.w) - 1)
+		cy := clamp(y, f64(r.y), f64(r.y + r.h) - 1)
+		d := (cx - x) * (cx - x) + (cy - y) * (cy - y)
+		if d < bd {
+			best, bx, by, bd = o, cx, cy, d
+		}
+	}
+	return best, bx, by
+}
+
+// The main output of a logical rect: the output with the largest overlap (on a tie,
+// the one listed first), or with no overlap the output nearest to its center.
+output_of_rect :: proc(r: render.Rect) -> ^Output {
+	best: ^Output
+	area := 0
+	for o in srv.outputs {
+		i := render.rect_intersect(r, o.rect)
+		if !render.rect_empty(i) && i.w * i.h > area {
+			best, area = o, i.w * i.h
+		}
+	}
+	if best == nil {
+		best, _, _ = output_nearest(f64(r.x + r.w / 2), f64(r.y + r.h / 2))
+	}
+	return best
+}
+
+// The main output of a window: that of its frame.
+window_output :: proc(w: ^Window) -> ^Output {
+	return output_of_rect(window_frame_rect(w))
+}
+
+// ---------------------------------------------------------------------------
+// Surfaces on outputs: wl_surface.enter / leave
+// ---------------------------------------------------------------------------
+
+// Bring every surface's entered outputs up to date with where it is shown: toplevels
+// and their subsurfaces, popups and X override-redirect windows, the cursor surface
+// and the drag icon. Runs before every frame and right away where a surface becomes
+// visible (so a new surface learns its scale before it draws). A minimized window keeps
+// its outputs; a surface that is not shown leaves all of them.
+outputs_sweep :: proc() {
+	for s in srv.surfaces {
+		s.want_outputs = {}
+	}
+	for w in srv.windows {
+		s := window_surface(w)
+		if s == nil || !w.mapped {
+			continue
+		}
+		if w.minimized {
+			sweep_keep(s)
+		} else if x, y, ok := surface_screen_pos(s); ok {
+			sweep_mark(s, x, y)
+		}
+	}
+	for o in srv.overlays {
+		if s := overlay_surface(o); s != nil {
+			if x, y, ok := surface_screen_pos(s); ok {
+				sweep_mark(s, x, y)
+			}
+		}
+	}
+	if s := seat.cursor_surface; s != nil && !seat.cursor_hidden {
+		sweep_mark(s, int(seat.px) - seat.cursor_hot_x, int(seat.py) - seat.cursor_hot_y)
+	}
+	if s := drag.icon; s != nil {
+		sweep_mark(s, int(seat.px) + drag.icon_x, int(seat.py) + drag.icon_y)
+	}
+	for s in srv.surfaces {
+		if s.want_outputs != s.entered {
+			surface_set_outputs(s, s.want_outputs)
+		}
+	}
+}
+
+// A surface tree with its top-left at logical (x, y): each surface wants the outputs
+// its rect overlaps. A surface without content yet counts as the point (x, y).
+@(private = "file")
+sweep_mark :: proc(s: ^Surface, x, y: int) {
+	w, h := surface_size(s)
+	r := render.Rect{x, y, max(w, 1), max(h, 1)}
+	for o in srv.outputs {
+		if !render.rect_empty(render.rect_intersect(r, o.rect)) {
+			s.want_outputs += {o.slot}
+		}
+	}
+	for c in s.stack {
+		if c != s && c.sub != nil {
+			sweep_mark(c, x + c.sub.x, y + c.sub.y)
+		}
+	}
+}
+
+@(private = "file")
+sweep_keep :: proc(s: ^Surface) {
+	s.want_outputs = s.entered
+	for c in s.stack {
+		if c != s {
+			sweep_keep(c)
+		}
+	}
+}
+
+// Send wl_surface.leave and enter for the change from s.entered to want, for each
+// wl_output of the surface's client, and with the first enter the preferred buffer
+// scale and transform (wl_surface v6). Toolkits such as GTK3 choose their scale from
+// the outputs a surface entered.
+surface_set_outputs :: proc(s: ^Surface, want: Output_Set) {
+	for o in srv.outputs {
+		on, was := o.slot in want, o.slot in s.entered
+		if on == was {
+			continue
+		}
+		for b in o.binds {
+			if b.conn == s.obj.conn {
+				if on {
+					wl.wl_surface_send_enter(s.obj, b)
+				} else {
+					wl.wl_surface_send_leave(s.obj, b)
+				}
+			}
+		}
+	}
+	s.entered = want
+	if want != {} && !s.preferred_sent {
+		s.preferred_sent = true
+		if s.obj.version >= 6 {
+			wl.wl_surface_send_preferred_buffer_scale(s.obj, i32(client_buffer_scale(s.client, surface_scale120(s))))
+			wl.wl_surface_send_preferred_buffer_transform(s.obj, u32(wl.Wl_Output_Transform.normal))
 		}
 	}
 }

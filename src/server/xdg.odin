@@ -254,7 +254,7 @@ xdg_surface_commit :: proc(x: ^Xdg_Surface) {
 			update_keyboard_focus()
 		}
 		if p.mapped {
-			surface_enter_output(x.surface)
+			outputs_sweep()
 		}
 	}
 }
@@ -292,7 +292,11 @@ toplevel_destroyed :: proc(obj: ^wl.Object) {
 
 toplevel_requests := wl.Xdg_Toplevel_Requests {
 	destroy = proc(obj: ^wl.Object) {},
-	set_parent = proc(obj: ^wl.Object, parent: ^wl.Object) {},
+	set_parent = proc(obj: ^wl.Object, parent: ^wl.Object) {
+		w := (^Window)(obj.data)
+		p := parent == nil ? nil : (^Window)(parent.data)
+		w.parent_id = p == nil ? 0 : p.id
+	},
 	set_title = proc(obj: ^wl.Object, title: string) {
 		w := (^Window)(obj.data)
 		delete(w.title)
@@ -327,8 +331,12 @@ toplevel_requests := wl.Xdg_Toplevel_Requests {
 	unset_maximized = proc(obj: ^wl.Object) {
 		window_set_maximized((^Window)(obj.data), false)
 	},
-	set_fullscreen = proc(obj: ^wl.Object, output: ^wl.Object) {},
-	unset_fullscreen = proc(obj: ^wl.Object) {},
+	set_fullscreen = proc(obj: ^wl.Object, output: ^wl.Object) {
+		window_set_fullscreen((^Window)(obj.data), true, output == nil ? nil : output_of(output))
+	},
+	unset_fullscreen = proc(obj: ^wl.Object) {
+		window_set_fullscreen((^Window)(obj.data), false)
+	},
 	set_minimized = proc(obj: ^wl.Object) {
 		w := (^Window)(obj.data)
 		w.minimized = true
@@ -353,7 +361,7 @@ toplevel_send_configure :: proc(w: ^Window) {
 	bytes := ([^]u8)(raw_data(states))[:len(states) * 4]
 	if t.toplevel.version >= 4 {
 		ins := decor_insets(w)
-		wa := work_area()
+		wa := work_area(window_target_output(w))
 		wl.xdg_toplevel_send_configure_bounds(t.toplevel, i32(wa.w - ins.l - ins.r), i32(wa.h - ins.t - ins.b))
 	}
 	wl.xdg_toplevel_send_configure(t.toplevel, i32(w.req_w), i32(w.req_h), bytes)
@@ -544,9 +552,13 @@ positioner_place :: proc(p: Positioner, anchor, gravity: u32) -> render.Rect {
 popup_compute_position :: proc(p: ^Popup) {
 	pos := p.positioner
 	r := positioner_place(pos, pos.anchor, pos.gravity)
-	// Constrain to the output, in parent-relative coordinates.
+	// Constrain to the main output of the parent's window, in parent-relative
+	// coordinates, so a menu does not open across two outputs.
 	ox, oy, _ := xdg_origin(p.parent)
 	po := primary_output().rect
+	if w := xdg_window_of(p.parent); w != nil {
+		po = window_output(w).rect
+	}
 	bounds := render.Rect{po.x - ox, po.y - oy, po.w, po.h}
 	out_x := r.x < bounds.x || r.x + r.w > bounds.x + bounds.w
 	out_y := r.y < bounds.y || r.y + r.h > bounds.y + bounds.h

@@ -45,7 +45,9 @@ xdg_output_requests := wl.Zxdg_Output_V1_Requests {
 xdg_output_logical_rect :: proc(o: ^Output, client: ^Client) -> render.Rect {
 	r := o.rect
 	if client != nil && client.is_xwayland {
-		return {x_from_logical(r.x), x_from_logical(r.y), x_from_logical(r.w), x_from_logical(r.h)}
+		// Through the edges, like output_phys_rect, so the X outputs tile.
+		x0, y0 := x_from_logical(r.x), x_from_logical(r.y)
+		return {x0, y0, x_from_logical(r.x + r.w) - x0, x_from_logical(r.y + r.h) - y0}
 	}
 	return r
 }

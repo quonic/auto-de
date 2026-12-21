@@ -172,6 +172,16 @@ method_wait_simple :: proc(req: ^Request) {
 	w.strict, _ = param_bool(req, "strict")
 	w.blinks_at_start = srv.blinks_ignored
 	w.region = desktop_rect() // logical, converted when hashed
+	if kind == .Change || kind == .Stable {
+		oa, has_output, ok_output := output_area_param(req)
+		if !ok_output {
+			waiter_free(w)
+			return
+		}
+		if has_output {
+			w.region = oa
+		}
+	}
 	if id, ok := param_int(req, "window_id"); ok {
 		win := find_window(u32(id))
 		if win == nil {

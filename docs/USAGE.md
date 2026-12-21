@@ -10,6 +10,7 @@ every method and its parameters, see the [control API reference](CONTROL.md).
 - [Wait instead of sleeping](#wait-instead-of-sleeping)
 - [Launch apps](#launch-apps)
 - [Configuration file](#configuration-file)
+- [Multiple outputs](#multiple-outputs)
 - [Record video](#record-video)
 - [Watch or take over a session](#watch-or-take-over-a-session)
 - [Use from an AI agent (MCP)](#use-from-an-ai-agent-mcp)
@@ -30,6 +31,7 @@ display `autode-N`, and scripts connect to the control socket
 | Option | Meaning |
 |--------|---------|
 | `--size WxH` | Screen size. Default `1920x1080` (most apps fit), from 320x240 to 8192x8192. An app larger than the screen is not shrunk |
+| `--output WxH[@N][+X+Y]` | An output (monitor); repeat it for more. Not with `--size`. See [Multiple outputs](#multiple-outputs) |
 | `--scale N` | Output scale from 1 to 4, also fractional such as 1.25 or 1.5 (default 1). See [HiDPI](#hidpi-output-scale) |
 | `--clock HH:MM` | Freeze the taskbar clock, for deterministic screenshots |
 | `--config FILE` | INI file with the Start menu entries and session settings (see [below](#configuration-file)) |
@@ -182,6 +184,13 @@ xwayland = on              ; like --xwayland
 xwayland_scale = native    ; like --xwayland-native ("magnified" is the default)
 scale = 2                  ; like --scale
 
+[output.1]                 ; outputs, like --output (in the order of N)
+size = 1920x1080
+[output.2]
+size = 1280x1024
+position = 1920,0          ; optional: right of the previous output, top-aligned
+scale = 1                  ; optional: the session scale
+
 [app.1-terminal]           ; Start menu entries, sorted by section name
 name = Terminal
 exec = alacritty --option value
@@ -193,7 +202,54 @@ exec = kwrite
 
 Pass it with `autode run --config autode.ini`. `exec` is split on whitespace and honors
 `'...'` and `"..."` quoting. Without a config, the Start menu lists common apps found in
-`PATH`.
+`PATH`. `--size` or `--output` on the command line replace the `[output.N]` sections.
+
+## Multiple outputs
+
+A session can have several outputs (monitors), to test how apps place windows, menus and
+fullscreen views on more than one screen:
+
+```sh
+autode run --output 1920x1080 --output 1280x1024 --clock 12:00 &
+# AUTODE_READY display=autode-0 control=... outputs=2
+autode run --output 1280x1024+0+0 --output 1920x1080+1280+0 &   # explicit positions
+```
+
+- The outputs are named `AUTODE-1`, `AUTODE-2`, ... in the order given. The first is the
+  primary output: it has the taskbar and the Start menu. The others show only the desktop.
+- An output without `+X+Y` goes to the right of the previous one, top-aligned. Outputs must not
+  overlap, positions are never negative, and the layout starts at x 0 and y 0. Gaps are allowed.
+- All outputs share one coordinate space, so `get_state`, `mouse_*`, `move` and `region` work
+  as with one output. `get_state.outputs` lists the outputs, and each window has the `output`
+  that holds the largest part of its frame.
+- Every output has the same scale for now (`--scale`); `@N` must be equal to it.
+- Each output is a `wl_output` (and `zxdg_output_v1`) for the apps. Surfaces get
+  `wl_surface.enter` and `leave` as they move over outputs. X11 apps see one RandR monitor per
+  output on an X screen that covers the whole layout.
+
+What the window manager does with several outputs:
+
+- A new window opens on the output that has the pointer, in that output's own cascade. The
+  pointer starts at the center of the primary output. A dialog opens on its parent's output.
+- Maximize fills the window's output (above the taskbar on the primary output).
+- Fullscreen (`xdg_toplevel.set_fullscreen`, `_NET_WM_STATE_FULLSCREEN`) covers the output the
+  app asks for, or the window's output. While the topmost window of the primary output is
+  fullscreen, the taskbar is hidden. `restore` ends fullscreen.
+- Menus and other popups stay on the output of their window: near the edge they flip or slide
+  instead of crossing to the next output.
+- The pointer cannot get lost in a gap: a point outside every output moves to the nearest
+  point of the nearest output.
+
+```sh
+autode ctl mouse_move x=2200 y=300                    # put the pointer on AUTODE-2 ...
+autode ctl launch command=kwrite                      # ... and kwrite opens there
+autode ctl move window_id=2 output=AUTODE-1           # move it back
+autode ctl --out out2.png screenshot output=AUTODE-2  # one output (default: all of them)
+```
+
+A screenshot or recording without `window_id`, `region` or `output` covers the whole layout,
+black where no output is. `wait_for_change` and `wait_for_stable` take `output` too.
+`--nested` supports one output for now.
 
 ## HiDPI (output scale)
 

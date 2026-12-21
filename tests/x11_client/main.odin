@@ -6,14 +6,18 @@
 //              [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]
 //              [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]
 //              [--checker] [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
+//              [--randr]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
 //   --no-decorations:    _MOTIF_WM_HINTS without decorations
+//   --fullscreen:        _NET_WM_STATE_FULLSCREEN in _NET_WM_STATE before mapping (EWMH)
 //   --motion:            also print pointer motion
 //   --drag-move:         a left button press asks the WM to move the window
 //                        (_NET_WM_MOVERESIZE, like a client-side title bar)
 //   --override-redirect: after the main window maps, open a 120x80 override-redirect
 //                        popup at root position X,Y (events printed with a "popup_" prefix)
+//   --randr:             print the RandR monitors of the screen (GetMonitors, RandR 1.5),
+//                        one "monitor NAME X Y W H" line each (in X units)
 //   --checker:           a 16x16 checkerboard of 1-pixel squares in the red quadrant, so
 //                        a screenshot shows whether the window was copied 1:1
 //   --resize-before-map: create the window at 1x1 and resize it right before mapping
@@ -61,6 +65,8 @@ Atom_Id :: enum {
 	INCR,
 	_NET_WM_WINDOW_TYPE,
 	_NET_WM_WINDOW_TYPE_POPUP_MENU,
+	_NET_WM_STATE,
+	_NET_WM_STATE_FULLSCREEN,
 	_AUTODE_CLIP,      // where --get-clipboard receives the selection
 	_AUTODE_TIMESTAMP, // zero-length append to get a server timestamp
 }
@@ -83,6 +89,7 @@ Incr_Transfer :: struct {
 }
 
 App :: struct {
+	randr:          bool, // --randr
 	conn:           ^x11.Connection,
 	screen:         ^x11.Screen,
 	atoms:          [Atom_Id]x11.Atom,
@@ -102,6 +109,7 @@ App :: struct {
 	class:          string,
 	take_focus:     bool,
 	no_decorations: bool,
+	fullscreen:     bool, // --fullscreen
 	motion:         bool,
 	drag_move:      bool,
 	checker:        bool,
@@ -200,11 +208,39 @@ on_setup :: proc(conn: ^x11.Connection, ok: bool) {
 		die("root visual not found")
 	}
 	x11.get_property(conn, app.screen.root, x11.ATOM_RESOURCE_MANAGER, on_resources)
+	if app.randr {
+		print_monitors(conn)
+	}
 	names: [len(Atom_Id)]string
 	for id in Atom_Id {
 		names[int(id)] = fmt.tprintf("%v", id)
 	}
 	x11.intern_atoms(conn, names[:], on_atoms)
+}
+
+// --randr: one "monitor NAME X Y W H" line per RandR monitor, in order. The names
+// come from GetAtomName, whose replies arrive in the order they were asked for.
+print_monitors :: proc(conn: ^x11.Connection) {
+	x11.query_extension(conn, x11.RANDR_NAME, proc(conn: ^x11.Connection, info: x11.Extension_Info, err: ^x11.Error, data: rawptr) {
+		if !info.present {
+			emit("monitor none")
+			return
+		}
+		x11.randr_query_version(conn, info.major_opcode, 1, 5, proc(conn: ^x11.Connection, major, minor: u32, err: ^x11.Error, data: rawptr) {
+			opcode := u8(uintptr(data))
+			x11.randr_get_monitors(conn, opcode, app.screen.root, proc(conn: ^x11.Connection, monitors: []x11.Randr_Monitor, err: ^x11.Error, data: rawptr) {
+				for m in monitors {
+					box := new(x11.Randr_Monitor)
+					box^ = m
+					x11.get_atom_name(conn, m.name, proc(conn: ^x11.Connection, name: string, err: ^x11.Error, data: rawptr) {
+						m := (^x11.Randr_Monitor)(data)
+						emit("monitor %s %d %d %d %d", name, m.x, m.y, m.width, m.height)
+						free(m)
+					}, box)
+				}
+			})
+		}, rawptr(uintptr(info.major_opcode)))
+	})
 }
 
 // Print the Xft.dpi resource (set by autode in X native mode).
@@ -288,6 +324,10 @@ create_main_window :: proc() {
 	}
 	x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, x11.ATOM_WM_NORMAL_HINTS, x11.ATOM_WM_SIZE_HINTS, size_hints[:])
 
+	if app.fullscreen {
+		fs := [1]u32{u32(atom(._NET_WM_STATE_FULLSCREEN))}
+		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(._NET_WM_STATE), x11.ATOM_ATOM, fs[:])
+	}
 	if app.no_decorations {
 		motif := [5]u32{x11.MOTIF_HINT_DECORATIONS, 0, 0, 0, 0}
 		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(._MOTIF_WM_HINTS), atom(._MOTIF_WM_HINTS), motif[:])
@@ -797,6 +837,10 @@ main :: proc() {
 			app.min_w, app.min_h, ok = parse_pair(args[i], "x")
 		case arg == "--take-focus":
 			app.take_focus = true
+		case arg == "--randr":
+			app.randr = true
+		case arg == "--fullscreen":
+			app.fullscreen = true
 		case arg == "--no-decorations":
 			app.no_decorations = true
 		case arg == "--motion":

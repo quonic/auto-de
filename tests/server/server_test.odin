@@ -193,6 +193,39 @@ output_helpers :: proc(t: ^testing.T) {
 	testing.expect_value(t, px(img, 5, 0), 0xff00bb00) // AUTODE-2
 	testing.expect_value(t, px(img, 5, 5), 0xff000000) // below AUTODE-2
 	testing.expect_value(t, px(img, 0, 5), 0xffaa0000)
+
+	// The framebuffer size comes from the edges: at 1.5 an output at x 321, 321 wide,
+	// spans [phys(321), phys(642)) = [482, 963), 481 pixels, although phys(321) = 482.
+	c := server.output_create({321, 480, 321, 240}, 180)
+	testing.expect_value(t, server.output_phys_rect(c), render.Rect{482, 720, 481, 360})
+	testing.expect_value(t, c.phys_w, 481)
+	testing.expect_value(t, c.fb.width, 481)
+}
+
+@(test)
+output_layout_rules :: proc(t: ^testing.T) {
+	S :: server.Output_Spec
+	rects, scales, err := server.output_layout({S{w = 640, h = 480}, S{w = 320, h = 240}}, 120)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, rects[1], render.Rect{640, 0, 320, 240}) // right of the previous one
+	testing.expect_value(t, scales[1], 120)
+	rects, _, err = server.output_layout({S{w = 640, h = 480}, S{w = 320, h = 240, x = 0, y = 480, has_pos = true}, S{w = 320, h = 240}}, 180)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, rects[2], render.Rect{320, 480, 320, 240}) // top-aligned with the one before
+	_, _, err = server.output_layout({S{w = 640, h = 480}, S{w = 320, h = 240, x = 100, has_pos = true}}, 120)
+	testing.expect_value(t, err, "AUTODE-2 overlaps AUTODE-1")
+	_, _, err = server.output_layout({S{w = 640, h = 480, x = 10, has_pos = true}}, 120)
+	testing.expect_value(t, err, "the layout must start at x 0 and y 0")
+	_, _, err = server.output_layout({S{w = 640, h = 480}, S{w = 320, h = 240, x = -320, has_pos = true}}, 120)
+	testing.expect_value(t, err, "AUTODE-2: position must not be negative")
+	_, _, err = server.output_layout({S{w = 640, h = 480, scale120 = 240}, S{w = 320, h = 240}}, 120)
+	testing.expect_value(t, err, "mixed output scales not supported yet")
+
+	spec, serr := server.parse_output_spec("1280x1024@1.5+640+0")
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, spec, S{w = 1280, h = 1024, scale120 = 180, x = 640, y = 0, has_pos = true})
+	_, serr = server.parse_output_spec("1280x1024+640")
+	testing.expect(t, serr != "")
 }
 
 @(test)

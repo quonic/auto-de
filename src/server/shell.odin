@@ -160,6 +160,19 @@ eid :: proc(format: string, args: ..any) -> string {
 	return fmt.aprintf(format, ..args, allocator = virtual.arena_allocator(&shell.arena))
 }
 
+// The topmost window on the primary output is fullscreen there: it covers the
+// taskbar (no taskbar drawing, elements or hits).
+taskbar_hidden :: proc() -> bool {
+	po := primary_output()
+	for i := len(srv.windows) - 1; i >= 0; i -= 1 {
+		w := srv.windows[i]
+		if window_visible(w) && window_output(w) == po {
+			return w.fs_output == po
+		}
+	}
+	return false
+}
+
 // At the bottom of the primary output.
 taskbar_rect :: proc() -> render.Rect {
 	r := primary_output().rect
@@ -179,10 +192,13 @@ shell_layout :: proc() {
 	clear(&shell.elements)
 	virtual.arena_free_all(&shell.arena)
 
-	add_element({id = "desktop", kind = .Desktop, label = "Desktop", rect = work_area()})
+	add_element({id = "desktop", kind = .Desktop, label = "Desktop", rect = work_area(primary_output())})
+	for o in srv.outputs[1:] {
+		add_element({id = eid("desktop.%s", o.name), kind = .Desktop, label = o.name, rect = o.rect})
+	}
 
 	for w in srv.windows {
-		if !window_visible(w) || !w.ssd {
+		if !window_visible(w) || !w.ssd || w.fullscreen {
 			continue
 		}
 		f := window_frame_rect(w)
@@ -197,6 +213,10 @@ shell_layout :: proc() {
 		add_element({id = eid("window.%d.close", w.id), kind = .Close_Button, label = "Close", rect = close, window_id = w.id})
 	}
 
+	if taskbar_hidden() {
+		shell.start_open = false // a fullscreen window covers the taskbar and its menu
+		return
+	}
 	tb := taskbar_rect()
 	add_element({id = "taskbar", kind = .Taskbar, label = "Taskbar", rect = tb})
 	add_element({id = "taskbar.start", kind = .Start_Button, label = "Start", rect = {tb.x + 2, tb.y + 3, START_W, tb.h - 5}})
@@ -308,7 +328,7 @@ shell_covers_point :: proc(x, y: f64) -> bool {
 }
 
 shell_covers_point_below_popups :: proc(x, y: f64) -> bool {
-	return render.rect_contains(taskbar_rect(), int(x), int(y))
+	return !taskbar_hidden() && render.rect_contains(taskbar_rect(), int(x), int(y))
 }
 
 // ---------------------------------------------------------------------------

@@ -52,6 +52,10 @@ nested_init :: proc(interactive: bool) -> bool {
 		log("--nested needs a host Wayland session (WAYLAND_DISPLAY is not set)")
 		return false
 	}
+	if len(srv.outputs) > 1 {
+		log("--nested supports one output for now")
+		return false
+	}
 	if host == srv.display_name {
 		log("--nested: refusing to nest inside ourselves")
 		return false

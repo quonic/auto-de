@@ -38,36 +38,6 @@ surface_scale120 :: proc(s: ^Surface) -> int {
 	return primary_output().scale120
 }
 
-// The surface (and its subsurfaces) became visible on the output: wl_surface.enter
-// for each wl_output of its client, and with the first enter the preferred buffer
-// scale and transform (wl_surface v6). Toolkits such as GTK3 choose their scale
-// from the outputs a surface entered. Sent once per surface: there is one output,
-// and a surface never leaves it.
-surface_enter_output :: proc(s: ^Surface) {
-	if s == nil {
-		return
-	}
-	if !s.entered {
-		s.entered = true
-		for o in srv.outputs {
-			for b in o.binds {
-				if b.conn == s.obj.conn {
-					wl.wl_surface_send_enter(s.obj, b)
-				}
-			}
-		}
-		if s.obj.version >= 6 {
-			wl.wl_surface_send_preferred_buffer_scale(s.obj, i32(client_buffer_scale(s.client, surface_scale120(s))))
-			wl.wl_surface_send_preferred_buffer_transform(s.obj, u32(wl.Wl_Output_Transform.normal))
-		}
-	}
-	for c in s.stack {
-		if c != s {
-			surface_enter_output(c)
-		}
-	}
-}
-
 // set_scale {scale}: change the scale of every output of the running session (1 to 4,
 // rounded to 1/120, like --scale). Window positions and sizes stay the same (they are
 // logical); the framebuffers, the nested host buffers and the scale the clients render
@@ -124,12 +94,12 @@ change_scale :: proc(scale120: int) {
 		output_set_scale(o, scale120)
 		output_send_change(o)
 	}
-	// wl_surface.preferred_buffer_scale only to surfaces that entered the output (the
-	// others get it with their first enter), and only when the value changes (1.5 -> 2
+	// wl_surface.preferred_buffer_scale only to surfaces that got it with their first
+	// enter (the others get it then), and only when the value changes (1.5 -> 2
 	// keeps 2).
 	for s, i in srv.surfaces {
 		bs := client_buffer_scale(s.client, surface_scale120(s))
-		if s.entered && s.obj.version >= 6 && bs != old_buffer_scale[i] {
+		if s.preferred_sent && s.obj.version >= 6 && bs != old_buffer_scale[i] {
 			wl.wl_surface_send_preferred_buffer_scale(s.obj, i32(bs))
 		}
 	}

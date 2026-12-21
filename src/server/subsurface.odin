@@ -49,9 +49,7 @@ subcompositor_requests := wl.Wl_Subcompositor_Requests {
 		// New subsurfaces go directly above the parent's stack.
 		surface_ensure_stack(p)
 		append(&p.stack, s)
-		if p.entered {
-			surface_enter_output(s) // the parent is on the output already
-		}
+		outputs_sweep() // the parent may be on outputs already
 		damage_all()
 	},
 }

@@ -17,6 +17,10 @@ All coordinates and sizes are **logical** pixels: `--size`, `get_state`, element
 images are **physical**: at scale 2 a full screenshot of a 640x480 session is 1280x960, and
 recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
 
+A session can have several outputs (`--output`, see [Multiple outputs](USAGE.md#multiple-outputs)).
+They share one coordinate space: each output is a rectangle in it, and the primary output (the
+first, with the taskbar) starts at (0, 0). Coordinates never depend on the output a window is on.
+
 - [Screen and state](#screen-and-state)
 - [Mouse](#mouse)
 - [Keyboard](#keyboard)
@@ -34,16 +38,23 @@ recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
 
 | Method | Parameters | Reply |
 |--------|------------|-------|
-| `screenshot` | `window_id?` (the window with its frame), `region?` `{x,y,width,height}`, `scale?` (0 to 1, default 1: a downscale of the physical image), `logical?` (default false: downscale to the logical size, `scale` = 1 / output scale; ignored when `scale` is given), `include_cursor?` (default false), `path?` (write the PNG on the server side) | `{width, height, x, y, scale, png_base64, path}`. `x`, `y` are logical; `scale` is image pixels per logical pixel (output scale × downscale), so screen x = `x` + image x / `scale`. With `ctl --out FILE`, the PNG goes to `FILE` |
+| `screenshot` | `window_id?` (the window with its frame), `region?` `{x,y,width,height}`, `output?` (one output by name; not with `window_id` or `region`), `scale?` (0 to 1, default 1: a downscale of the physical image), `logical?` (default false: downscale to the logical size, `scale` = 1 / output scale; ignored when `scale` is given), `include_cursor?` (default false), `path?` (write the PNG on the server side) | `{width, height, x, y, scale, png_base64, path}`. `x`, `y` are logical; `scale` is image pixels per logical pixel (output scale × downscale), so screen x = `x` + image x / `scale`. With `ctl --out FILE`, the PNG goes to `FILE` |
 | `get_state` | none | See below |
+
+Without `window_id`, `region` or `output`, a screenshot covers every output: the bounding box of
+the layout, black where no output is.
 
 `get_state` returns:
 
 ```jsonc
 {
   "display": "autode-0",
-  "output": {"width": 1920, "height": 1080,           // logical (--size)
+  "output": {"width": 1920, "height": 1080,           // the primary output, logical (--size)
              "scale": 1, "physical_width": 1920, "physical_height": 1080},
+  "outputs": [{                      // every output; the first is the primary output
+    "name": "AUTODE-1", "x": 0, "y": 0, "width": 1920, "height": 1080,   // logical
+    "scale": 1, "physical_width": 1920, "physical_height": 1080, "primary": true
+  }],
   "frame": 34,                       // frames rendered so far
   "clock": "12:00",
   "start_menu_open": false,
@@ -54,6 +65,8 @@ recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
     "content": {"x": 92, "y": 111, "width": 640, "height": 400},  // client area
     "decorations": "server",         // "server" (our title bar) or "client" (the app's own)
     "mapped": true, "focused": true, "minimized": false, "maximized": false,
+    "fullscreen": false,
+    "output": "AUTODE-1",            // the output with the largest part of the frame
     "z": 1                           // stacking order, 0 = bottom
   }],
   "elements": [{
@@ -131,8 +144,8 @@ All of these take `window_id`.
 | `close` | | *ok*. Asks the app to close the window. The app may show a "save changes?" dialog first |
 | `minimize` | | *ok* |
 | `maximize` | | *ok* |
-| `restore` | | *ok*. Un-maximizes and focuses. Use it on a minimized window to show it again |
-| `move` | `x`, `y` | *ok*. New top-left of the outer frame |
+| `restore` | | *ok*. Ends fullscreen, un-maximizes and focuses. Use it on a minimized window to show it again |
+| `move` | `x`, `y`, or `output` with `x?`, `y?` | The window, as in `get_state`. `x`, `y`: new top-left of the outer frame. With `output`, the window moves to that output: `x`, `y` are relative to the output's top-left corner, and without them the window keeps its position relative to its output, clamped to the new output's work area. A maximized or fullscreen window stays maximized or fullscreen on the new output |
 | `resize` | `width`, `height` | *ok*. Asks for a new content size. The app picks the final size, so check `get_state` after it redraws. X11 windows get the size at once (within their size hints) |
 
 ## Apps
@@ -153,8 +166,8 @@ On timeout the reply is an error with `"timeout": true`.
 |--------|------------|-------|
 | `wait_for_window` | `title?`, `app_id?` (at least one), `match?` (`contains` (default), `exact` or `regex`) | The matching window, in the same form as in `get_state` |
 | `wait_for_idle` | `quiet_ms?` (default 500), `strict?` | `{idle_ms, blinks_ignored}`. No app has visibly changed for `quiet_ms`. Identical repaints and blinking carets do not count, unless `strict` is true |
-| `wait_for_change` | `window_id?` or `region?` | `{changed, after_ms}`. The pixels differ from when the request arrived |
-| `wait_for_stable` | `window_id?` or `region?`, `quiet_ms?` (default 500) | `{stable_ms}`. The pixels have not changed for `quiet_ms` |
+| `wait_for_change` | `window_id?`, `region?` or `output?` | `{changed, after_ms}`. The pixels differ from when the request arrived |
+| `wait_for_stable` | `window_id?`, `region?` or `output?`, `quiet_ms?` (default 500) | `{stable_ms}`. The pixels have not changed for `quiet_ms` |
 
 ## Drag and drop
 
@@ -224,7 +237,7 @@ X11 windows take no drops and their drags do not reach Wayland windows: XDND is 
 
 | Method | Parameters | Reply |
 |--------|------------|-------|
-| `record_start` | `path` (`.mp4`, `.webm`, `.mkv`, `.mov` through ffmpeg, or `.y4m` without it), `fps?` (default 30), `window_id?` (follow one window) or `region?`, `include_cursor?` (default true) | `{path, fps, x, y, width, height, scale}`. `x`, `y`: logical position. `width`, `height`: the frame size of the video, in physical pixels (even). `scale`: video pixels per logical pixel (the output scale) |
+| `record_start` | `path` (`.mp4`, `.webm`, `.mkv`, `.mov` through ffmpeg, or `.y4m` without it), `fps?` (default 30), `window_id?` (follow one window), `region?` or `output?`, `include_cursor?` (default true) | `{path, fps, x, y, width, height, scale}`. `x`, `y`: logical position. `width`, `height`: the frame size of the video, in physical pixels (even). `scale`: video pixels per logical pixel (the output scale) |
 | `record_stop` | none | `{path, frames, dropped, duration_ms}`, once the file is complete |
 
 Only one recording runs at a time. `set_scale` is refused while a recording runs, because the
@@ -237,8 +250,9 @@ and agents can depend on them.
 
 | Id | Kind | What it is |
 |----|------|-----------|
-| `desktop` | `desktop` | The desktop background (the screen above the taskbar) |
-| `taskbar` | `taskbar` | The taskbar |
+| `desktop` | `desktop` | The desktop background of the primary output (above the taskbar) |
+| `desktop.<output>` | `desktop` | The desktop of another output, for example `desktop.AUTODE-2` (the whole output) |
+| `taskbar` | `taskbar` | The taskbar, at the bottom of the primary output. It and its elements are gone while the topmost window of the primary output is fullscreen there |
 | `taskbar.start` | `start_button` | The Start button |
 | `taskbar.window.<id>` | `taskbar_button` | The taskbar button of window `<id>`. Click it to focus, minimize or restore |
 | `taskbar.clock` | `clock` | The clock. Its `label` is the time shown |

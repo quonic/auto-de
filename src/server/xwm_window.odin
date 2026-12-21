@@ -33,6 +33,7 @@ Xwm_Win_Atom :: enum {
 	_NET_WM_STATE_MAXIMIZED_HORZ,
 	_NET_WM_STATE_HIDDEN,
 	_NET_WM_STATE_FOCUSED,
+	_NET_WM_STATE_FULLSCREEN,
 	_NET_WM_MOVERESIZE,
 	_NET_CLOSE_WINDOW,
 	_NET_FRAME_EXTENTS,
@@ -57,7 +58,7 @@ X11_Window :: struct {
 	// last geometry sent with ConfigureWindow (skip unchanged ones)
 	sent:              render.Rect,
 	sent_valid:        bool,
-	net_state:         [4]x11.Atom, // last _NET_WM_STATE written
+	net_state:         [5]x11.Atom, // last _NET_WM_STATE written
 	net_state_len:     int,
 	net_state_valid:   bool,
 	// properties
@@ -116,7 +117,7 @@ xwm_supported_atoms :: proc() -> []u32 {
 		A[._NET_SUPPORTING_WM_CHECK], A[._NET_WM_NAME], A[._NET_WM_PID], A[._NET_ACTIVE_WINDOW],
 		A[._NET_CLIENT_LIST], A[._NET_WM_STATE], A[._NET_WM_WINDOW_TYPE],
 		B[._NET_WM_STATE_MAXIMIZED_VERT], B[._NET_WM_STATE_MAXIMIZED_HORZ], B[._NET_WM_STATE_HIDDEN],
-		B[._NET_WM_STATE_FOCUSED], B[._NET_WM_MOVERESIZE], B[._NET_CLOSE_WINDOW], B[._NET_FRAME_EXTENTS],
+		B[._NET_WM_STATE_FOCUSED], B[._NET_WM_STATE_FULLSCREEN], B[._NET_WM_MOVERESIZE], B[._NET_CLOSE_WINDOW], B[._NET_FRAME_EXTENTS],
 	}
 	out := make([]u32, len(list), context.temp_allocator)
 	for a, i in list {
@@ -319,7 +320,7 @@ xwm_overlay_show :: proc(xw: ^X11_Window) {
 	}
 	xw.in_overlays = true
 	append(&srv.overlays, xw)
-	surface_enter_output(xw.surface)
+	outputs_sweep()
 	damage_all()
 }
 
@@ -411,7 +412,7 @@ xwm_pair :: proc(xw: ^X11_Window, s: ^Surface) {
 	xw.surface = s
 	s.xwl_window = xw
 	if xw.in_overlays {
-		surface_enter_output(s)
+		outputs_sweep()
 	}
 	xwm_try_show(xw)
 }
@@ -536,8 +537,12 @@ xwm_update_net_state :: proc(xw: ^X11_Window) {
 		return
 	}
 	B := &xwin.atoms
-	state: [4]x11.Atom
+	state: [5]x11.Atom
 	n := 0
+	if w.fullscreen {
+		state[n] = B[._NET_WM_STATE_FULLSCREEN]
+		n += 1
+	}
 	if w.maximized {
 		state[n] = B[._NET_WM_STATE_MAXIMIZED_VERT]
 		state[n + 1] = B[._NET_WM_STATE_MAXIMIZED_HORZ]
@@ -555,15 +560,17 @@ xwm_update_net_state :: proc(xw: ^X11_Window) {
 		return
 	}
 	first := !xw.net_state_valid
+	// The fullscreen state is always first in the list: a change drops the frame.
+	was_fs := xw.net_state_len > 0 && xw.net_state[0] == B[._NET_WM_STATE_FULLSCREEN]
 	xw.net_state = state
 	xw.net_state_len = n
 	xw.net_state_valid = true
-	vals: [4]u32
+	vals: [5]u32
 	for i in 0 ..< n {
 		vals[i] = u32(state[i])
 	}
 	x11.change_property_u32s(xwm.conn, x11.PROP_MODE_REPLACE, xw.xid, xwm.atoms[._NET_WM_STATE], x11.ATOM_ATOM, vals[:n])
-	if first {
+	if first || was_fs != w.fullscreen {
 		xwm_update_frame_extents(xw)
 	}
 }
@@ -677,6 +684,9 @@ xwm_on_property :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error,
 		if initial && w != nil && x11.property_has_atom(p, B[._NET_WM_STATE_MAXIMIZED_VERT]) &&
 		   x11.property_has_atom(p, B[._NET_WM_STATE_MAXIMIZED_HORZ]) {
 			window_set_maximized(w, true)
+		}
+		if initial && w != nil && x11.property_has_atom(p, B[._NET_WM_STATE_FULLSCREEN]) {
+			window_set_fullscreen(w, true)
 		}
 	}
 }
@@ -875,6 +885,15 @@ xwm_client_message :: proc(conn: ^x11.Connection, e: x11.Client_Message_Event) {
 			case ACTION_TOGGLE: want = !w.maximized
 			}
 			window_set_maximized(w, want)
+		}
+		if fs := B[._NET_WM_STATE_FULLSCREEN]; d[1] == fs || d[2] == fs {
+			want := w.fullscreen
+			switch d[0] {
+			case ACTION_REMOVE: want = false
+			case ACTION_ADD:    want = true
+			case ACTION_TOGGLE: want = !w.fullscreen
+			}
+			window_set_fullscreen(w, want)
 		}
 	case B[._NET_WM_MOVERESIZE]:
 		// The root position (d[0], d[1]; X units) is not used: the move or resize
