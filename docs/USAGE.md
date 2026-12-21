@@ -36,8 +36,8 @@ display `autode-N`, and scripts connect to the control socket
 | `--clock HH:MM` | Freeze the taskbar clock, for deterministic screenshots |
 | `--config FILE` | INI file with the Start menu entries and session settings (see [below](#configuration-file)) |
 | `--isolate-home` | Launch every app with a fresh, empty `HOME` |
-| `--nested` | Also show the session on your desktop, one window per output (input off) |
-| `--interactive` | Like `--nested`, with your mouse and keyboard forwarded into the session (input on) |
+| `--nested` | Also show the session on your desktop, one window per output (input off). `--nested=single`: one window for all outputs |
+| `--interactive` | Like `--nested`, with your mouse and keyboard forwarded into the session (input on). `--interactive=single`: one window |
 | `--xwayland` | Run X11 apps through Xwayland (see [X11 apps](#x11-apps-xwayland)) |
 | `--xwayland-native` | `--xwayland` in X native mode: at a scale above 1, X apps render at the physical size (see [HiDPI](#x11-apps-at-a-scale-above-1)) |
 | `--quiet` | Do not echo the output of launched apps to the terminal |
@@ -492,6 +492,13 @@ Wayland clients of your desktop; the session keeps its own size and stays determ
   ```
 
 - Closing any of the windows ends the session.
+- **One window for all outputs**, for a small screen: `--nested=single` (or
+  `--interactive=single`, or `view = single` in `[session]` of the config file) opens one
+  window that shows one output at a time. The strip gets `◀` and `▶` to switch to the output
+  before or after, and while the pointer is on another output it says so
+  (`AUTODE-2 (pointer on AUTODE-1)`). The view never switches by itself; `view output=AUTODE-2`
+  switches it from a script. The window takes the size of the shown output (at the zoom), and
+  an added output opens no window.
 - Without `wp_viewporter` or `wl_subcompositor` on your desktop, each window has the fixed size
   of its output, without strip or zoom (`view zoom` gives `host cannot scale the view`).
 

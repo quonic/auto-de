@@ -739,7 +739,7 @@ done
 # Each window: the output's logical size plus the 24-pixel strip.
 until_state "[(w['title'], w['content']['width'], w['content']['height']) for w in d['windows']] == [('Auto DE (autode-1, AUTODE-1)', 320, 264), ('Auto DE (autode-1, AUTODE-2)', 400, 324)]" \
 	|| fail "host window sizes"
-gstate_is "d['view'] == {'mode': 'windows', 'input': True, 'strip': True, 'zoom': 1.0, 'outputs': [{'output': 'AUTODE-1', 'width': 320, 'height': 264, 'zoom': 1.0}, {'output': 'AUTODE-2', 'width': 400, 'height': 324, 'zoom': 1.0}]}" \
+gstate_is "d['view'] == {'mode': 'windows', 'output': '', 'input': True, 'strip': True, 'zoom': 1.0, 'outputs': [{'output': 'AUTODE-1', 'width': 320, 'height': 264, 'zoom': 1.0}, {'output': 'AUTODE-2', 'width': 400, 'height': 324, 'zoom': 1.0}]}" \
 	|| fail "get_state.view: $(gctl view)"
 ctl move window_id=2 x=400 y=16 >/dev/null   # off window 1, whose screenshot is the golden
 gctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
@@ -754,7 +754,7 @@ read -r CX CY < <(ctl get_state | python3 -I -c "import json,sys; w=[w for w in 
 ctl mouse_click x=$((CX + 300)) y=$((CY + 24 + 75)) >/dev/null
 until_gstate "(d['pointer']['x'], d['pointer']['y']) == (520, 150)" || fail "click on the scaled image: $(gctl get_state | grep -o '"pointer":{[^}]*}')"
 # The Input button turns forwarding off: a click on the image no longer reaches the session.
-ctl mouse_click x=$((CX + 125)) y=$((CY + 12)) >/dev/null
+ctl mouse_click x=$((CX + 101)) y=$((CY + 12)) >/dev/null
 until_gstate "not d['view']['input']" || fail "Input button did not turn input off"
 ctl mouse_click x=$((CX + 250)) y=$((CY + 24 + 50)) >/dev/null
 sleep 0.3
@@ -768,6 +768,8 @@ grep -q 'zoom must be from 0.1 to 4' <<< "$OUT" || fail "zoom range error: $OUT"
 gctl view strip=false | grep -q '"strip":false' || fail "view strip=false"
 until_state "win(1)['content']['height'] == 120" || fail "host window without the strip"
 gctl view strip=true zoom=1 >/dev/null
+OUT=$(gctl view output=AUTODE-2 2>&1) && fail "view output in windows mode must fail"
+grep -q 'every output has its own window' <<< "$OUT" || fail "view output in windows mode: $OUT"
 until_state "[(w['content']['width'], w['content']['height']) for w in d['windows']] == [(320, 264), (400, 324)]" || fail "host windows after zoom 1"
 # Hotplug opens and closes host windows.
 gctl output_add width=320 height=240 >/dev/null || fail "output_add (nested)"
@@ -779,6 +781,50 @@ ctl close window_id=2 >/dev/null
 wait "$NESTED_PID" || fail "nested exit after closing a host window"
 ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status (nested views)"
+SERVER_PID=
+
+echo "test: nested single view (one host window, output switcher)"
+printf '[session]\nview = bogus\n' > "$WORK/view.ini"
+OUT=$("$AUTODE" run --config "$WORK/view.ini" 2>&1) && fail "view = bogus must fail"
+grep -q 'view must be windows or single' <<< "$OUT" || fail "view = bogus: $OUT"
+"$AUTODE" run --size 1024x768 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+WAYLAND_DISPLAY=autode-0 "$AUTODE" run --output 320x240 --output 400x300 --interactive=single --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
+NESTED_PID=$!
+ctl wait_for_window title="Auto DE (autode-1, AUTODE-1)" match=exact timeout_ms=5000 >/dev/null || fail "single view window: $(cat "$WORK/nested.log")"
+until_state "[(w['title'], w['content']['width'], w['content']['height']) for w in d['windows']] == [('Auto DE (autode-1, AUTODE-1)', 320, 264)]" || fail "one host window for two outputs"
+gstate_is "(d['view']['mode'], d['view']['output'], len(d['view']['outputs'])) == ('single', 'AUTODE-1', 1)" || fail "get_state.view in single mode: $(gctl view)"
+# view {output}: the window shows AUTODE-2 at its size; the strip names the pointer's
+# output (still the primary's center).
+gctl view output=AUTODE-2 >/dev/null || fail "view output=AUTODE-2"
+until_state "[(w['title'], w['content']['width'], w['content']['height']) for w in d['windows']] == [('Auto DE (autode-1, AUTODE-2)', 400, 324)]" || fail "single view after view output=AUTODE-2"
+gctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+check_golden nested_single_view window_id=1
+# Input maps to the shown output.
+read -r CX CY < <(ctl get_state | python3 -I -c "import json,sys; w=json.load(sys.stdin)['windows'][0]['content']; print(w['x'], w['y'])")
+ctl mouse_click x=$((CX + 200)) y=$((CY + 24 + 150)) >/dev/null
+until_gstate "(d['pointer']['x'], d['pointer']['y']) == (520, 150)" || fail "click on the shown second output"
+# The strip's arrows switch (wrapping around).
+ctl mouse_click x=$((CX + 157)) y=$((CY + 12)) >/dev/null
+until_gstate "d['view']['output'] == 'AUTODE-1'" || fail "next output button"
+read -r CX CY < <(ctl get_state | python3 -I -c "import json,sys; w=json.load(sys.stdin)['windows'][0]['content']; print(w['x'], w['y'])")
+ctl mouse_click x=$((CX + 137)) y=$((CY + 12)) >/dev/null
+until_gstate "d['view']['output'] == 'AUTODE-2'" || fail "previous output button"
+OUT=$(gctl view output=AUTODE-9 2>&1) && fail "view output=AUTODE-9 must fail"
+grep -q 'no output AUTODE-9' <<< "$OUT" || fail "view unknown output: $OUT"
+# Hotplug: an added output opens no window; removing the shown one shows the primary.
+gctl output_add width=320 height=240 >/dev/null || fail "output_add (single)"
+sleep 0.3
+state_is "len(d['windows']) == 1" || fail "output_add opened a window in single mode"
+gctl output_remove output=AUTODE-2 >/dev/null || fail "output_remove of the shown output"
+until_gstate "d['view']['output'] == 'AUTODE-1'" || fail "single view after its output was removed"
+until_state "d['windows'][0]['title'] == 'Auto DE (autode-1, AUTODE-1)'" || fail "single view title after output_remove"
+gctl quit >/dev/null
+wait "$NESTED_PID" || fail "nested exit (single view)"
+ctl quit >/dev/null
+wait "$SERVER_PID" || fail "server exit status (nested single view)"
 SERVER_PID=
 
 # X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.

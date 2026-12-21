@@ -14,6 +14,8 @@ import "core:strings"
 //   xwayland_scale = native  ; X apps render at the physical size (like --xwayland-native);
 //                            ; "magnified" (the default) magnifies them
 //   scale = 2                ; output scale (like --scale)
+//   view = single            ; --nested/--interactive: one host window for all outputs
+//                            ; ("windows", the default: one per output)
 //
 //   [output.1]               ; outputs (like --output), in the order of N; the first
 //   size = 1920x1080         ; is the primary output
@@ -31,6 +33,7 @@ Config :: struct {
 	xwayland_native: bool, // xwayland_scale = native (implies xwayland)
 	scale120: int, // 0 = not set
 	outputs:  [dynamic]Output_Spec,
+	view_single: bool, // view = single
 }
 
 // One output of the layout, from --output WxH[@SCALE][+X+Y] or an [output.N] section.
@@ -60,6 +63,13 @@ load_config :: proc(path: string) -> (cfg: Config, ok: bool, err: string) {
 			cfg.xwayland = true
 		case:
 			return cfg, false, "xwayland_scale must be native or magnified"
+		}
+		switch session["view"] {
+		case "", "windows":
+		case "single":
+			cfg.view_single = true
+		case:
+			return cfg, false, "view must be windows or single"
 		}
 		if v, has_scale := session["scale"]; has_scale {
 			cfg.scale120, err = parse_scale(v)
