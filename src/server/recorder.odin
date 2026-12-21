@@ -64,6 +64,13 @@ method_record_start :: proc(req: ^Request) {
 	fps = clamp(fps, 1, 60)
 
 	area := desktop_rect() // logical
+	oa, has_output, ok_output := output_area_param(req)
+	if !ok_output {
+		return
+	}
+	if has_output {
+		area = oa
+	}
 	window_id: u32
 	if id, has := param_int(req, "window_id"); has {
 		w := find_window(u32(id))

@@ -82,7 +82,7 @@ Magnified is the default; native is `--xwayland-native` (see
 - **X11 apps need `--xwayland`** (see [USAGE.md](USAGE.md#x11-apps-xwayland)). Without it,
   X11-only apps don't run; most toolkits pick Wayland automatically because `DISPLAY` is unset
   and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set. With it, X11 windows are
-  managed like Wayland windows, and menus, tooltips and dropdowns are drawn, but: fullscreen requests (`_NET_WM_STATE_FULLSCREEN`) are ignored, like on Wayland; positions
+  managed like Wayland windows, and menus, tooltips and dropdowns are drawn, but: positions
   requested by the app are ignored (cascade placement); a window that hides itself and shows
   again gets a new window id; an X app may open a window larger than the screen (X has no
   equivalent of the size bounds Wayland apps get). While an X menu is open, a click outside
@@ -112,9 +112,14 @@ Magnified is the default; native is `--xwayland-native` (see
   dialog refuses drops. No keyboard modifiers change the action (Shift for move), and Escape
   does not cancel a drag.
 - No touch, no tablets.
-- **Single output, one scale.** Output scales 1 to 4 (`--scale`), integer or fractional, for
-  the whole session: no per-output or per-window scale. See
-  [USAGE.md](USAGE.md#hidpi-output-scale).
+- **Multiple outputs, one scale.** A session can have several outputs (`--output`), but they
+  all have the same scale (`--scale`, 1 to 4, integer or fractional): no per-output or
+  per-window scale yet. Outputs cannot overlap (no mirroring), have no rotation, and all run at
+  60 Hz. The taskbar is on the primary output only. `--nested` shows one output only. See
+  [USAGE.md](USAGE.md#multiple-outputs) and [USAGE.md](USAGE.md#hidpi-output-scale).
+- **Fullscreen** (`xdg_toplevel.set_fullscreen`, `_NET_WM_STATE_FULLSCREEN`) covers one whole
+  output and hides the taskbar on the primary output. `_NET_WM_FULLSCREEN_MONITORS` (an X window
+  across several outputs) is not supported.
 - **HiDPI.** Apps that ignore the scale are magnified (pixel-doubled at 2), like the desktop
   itself. X11 apps are magnified too, unless the session runs in X native mode
   (`--xwayland-native`); in native mode, X apps that do not read `Xft.dpi` render small, and

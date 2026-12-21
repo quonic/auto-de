@@ -44,7 +44,10 @@ cat "$XDG_RUNTIME_DIR/out"   # AUTODE_READY display=autode-0 control=/tmp/ade.XX
 - Options: `--isolate-home` gives every app a fresh empty `HOME`. `--config file.ini` sets Start
   menu entries. `--nested` shows the session in a window on the user's desktop. `--xwayland`
   lets X11 apps run (see section 6). The default screen is 1920x1080; `--size WxH` changes it.
-  `--scale N` runs a HiDPI screen (see section 7).
+  `--scale N` runs a HiDPI screen (see section 7). `--output WxH` (repeated) gives several
+  monitors side by side: `get_state.outputs` lists them, a new window opens on the output with
+  the pointer, `move window_id=N output=AUTODE-2` moves a window there, and `screenshot
+  output=AUTODE-2` captures one output (the default captures all of them).
 - When you are done, run `autode ctl quit`. Always stop a session that you started.
 
 ## 2. The core loop
@@ -124,7 +127,7 @@ timeout, take a screenshot to find out why before you try again.
 - Drag-and-drop works between Wayland apps: `drag` (`mouse_drag`) with enough `steps` and
   `duration_ms`, then check `get_state.last_drop.result` (`finished`). `drop` drops text,
   files or other data from outside onto a window. X11 windows take no drops.
-- Touch, tablets and multiple monitors are not supported. See
+- Touch and tablets are not supported. Several outputs all have the same scale. See
   `docs/COMPATIBILITY.md` for app-specific notes.
 
 ## 7. Testing at HiDPI

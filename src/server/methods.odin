@@ -67,7 +67,21 @@ Window_Info :: struct {
 	focused:   bool,
 	minimized: bool,
 	maximized: bool,
+	fullscreen: bool,
+	output:    string, // main output (the largest overlap of the frame)
 	z:         int, // 0 = bottom
+}
+
+Output_Info :: struct {
+	name:            string,
+	x:               int, // logical, in the global space
+	y:               int,
+	width:           int,
+	height:          int,
+	scale:           f64,
+	physical_width:  int,
+	physical_height: int,
+	primary:         bool,
 }
 
 State_Info :: struct {
@@ -79,6 +93,7 @@ State_Info :: struct {
 		physical_width:  int, // framebuffer, full screenshots and recordings
 		physical_height: int,
 	},
+	outputs:   []Output_Info, // the first is the primary output (= output)
 	frame:     u64,
 	windows:   []Window_Info,
 	elements:  []Element_Info,
@@ -122,6 +137,8 @@ window_info :: proc(w: ^Window, z: int) -> Window_Info {
 		focused   = w.activated,
 		minimized = w.minimized,
 		maximized = w.maximized,
+		fullscreen = w.fullscreen,
+		output    = window_output(w).name,
 		z         = z,
 	}
 }
@@ -136,6 +153,15 @@ method_get_state :: proc(req: ^Request) {
 		frame   = srv.frame_count,
 		windows = infos,
 	}
+	outs := make([]Output_Info, len(srv.outputs), context.temp_allocator)
+	for o, i in srv.outputs {
+		outs[i] = {
+			name = o.name, x = o.rect.x, y = o.rect.y, width = o.rect.w, height = o.rect.h,
+			scale = scale_f64(o.scale120), physical_width = o.phys_w, physical_height = o.phys_h,
+			primary = i == 0,
+		}
+	}
+	st.outputs = outs
 	po := primary_output()
 	st.output.width = po.rect.w
 	st.output.height = po.rect.h
@@ -180,6 +206,13 @@ ensure_rendered :: proc() {
 method_screenshot :: proc(req: ^Request) {
 	ensure_rendered()
 	area := desktop_rect() // logical
+	oa, has_output, ok_output := output_area_param(req)
+	if !ok_output {
+		return
+	}
+	if has_output {
+		area = oa
+	}
 	if id, ok := param_int(req, "window_id"); ok {
 		w := find_window(u32(id))
 		if w == nil || !w.mapped {

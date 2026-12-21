@@ -14,8 +14,9 @@
 //                  the logical size; draws again when the preferred scale changes
 //   --auto-scale:  like --scale, with N taken from each preferred_buffer_scale: draws
 //                  again at the new buffer scale when it changes (set_scale)
-//   Always prints "output_mode W H", "output_scale N", "surface_enter" and
-//   "preferred_buffer_scale N" as they arrive.
+//   Always prints "output_mode W H", "output_scale N", "surface_enter NAME",
+//   "surface_leave NAME" (the wl_output name, AUTODE-1 ...) and "preferred_buffer_scale N"
+//   as they arrive.
 //   --paste read:  receive each text selection, read it to EOF, print "paste N" (bytes)
 //   --paste print: the same, then "paste_text <text>" (newline as \n, backslash as \\)
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
@@ -34,6 +35,11 @@
 //                  finishes and destroys the offer.
 //   Key presses print "key N pressed keysym 0xK" with the first keysym of the key in the
 //   last keymap received (read from the "key <NAME> { [ 0x... ] }" lines autode sends).
+//   --popup:       a right press opens a 120x90 xdg_popup anchored at the pointer
+//                  (anchor and gravity bottom_right, flip_x and flip_y). Prints
+//                  "popup_configure X Y W H" (relative to the window) and "popup_done"
+//   --fullscreen NAME: ask to be fullscreen on the wl_output NAME (AUTODE-2), or on
+//                  any output with "any", before the first commit
 //   --subsurface:  two subsurfaces (see add_subsurfaces) with input regions: none on
 //                  "sub1", the right half of "sub2"; pointer_enter on one of them adds its name
 package test_client
@@ -98,6 +104,13 @@ App :: struct {
 	dnd_offer:  ^wl.Object, // offer of the current drag over us
 	dnd_mime:   string, // the mime type we accepted ("" = none)
 	offer_src_actions: u32, // source_actions of the latest wl_data_offer
+	outputs:    [dynamic]^wl.Object, // every wl_output (names in .data)
+	fullscreen: string, // --fullscreen
+	popup_mode: bool,   // --popup
+	ptr_x, ptr_y: int,  // last pointer position on the window surface
+	popup:      ^wl.Object, // the open xdg_popup, or nil
+	popup_xdg:  ^wl.Object,
+	popup_surface: ^wl.Object,
 }
 
 app: App
@@ -115,6 +128,7 @@ registry_events := wl.Wl_Registry_Events {
 		case "wl_output":
 			out := wl.wl_registry_bind(obj, name, &wl.wl_output_interface, min(version, 4))
 			out.handlers = &output_events
+			append(&app.outputs, out)
 		case "wl_shm":
 			app.shm = wl.wl_registry_bind(obj, name, &wl.wl_shm_interface, 1)
 		case "wl_subcompositor":
@@ -146,11 +160,27 @@ output_events := wl.Wl_Output_Events {
 	scale = proc(obj: ^wl.Object, factor: i32) {
 		emit("output_scale %d", factor)
 	},
+	name = proc(obj: ^wl.Object, name: string) {
+		n := new(string)
+		n^ = strings.clone(name)
+		obj.data = n
+	},
+}
+
+// The name of a wl_output (v4 name event), or "?".
+output_name :: proc(output: ^wl.Object) -> string {
+	if output != nil && output.data != nil {
+		return (^string)(output.data)^
+	}
+	return "?"
 }
 
 surface_events := wl.Wl_Surface_Events {
 	enter = proc(obj: ^wl.Object, output: ^wl.Object) {
-		emit("surface_enter")
+		emit("surface_enter %s", output_name(output))
+	},
+	leave = proc(obj: ^wl.Object, output: ^wl.Object) {
+		emit("surface_leave %s", output_name(output))
 	},
 	preferred_buffer_scale = proc(obj: ^wl.Object, factor: i32) {
 		emit("preferred_buffer_scale %d", factor)
@@ -196,17 +226,24 @@ pointer_events := wl.Wl_Pointer_Events {
 			name = " sub2"
 		}
 		emit("pointer_enter %d %d%s", wl.fixed_to_int(x), wl.fixed_to_int(y), name)
+		if surface == app.surface {
+			app.ptr_x, app.ptr_y = int(wl.fixed_to_int(x)), int(wl.fixed_to_int(y))
+		}
 	},
 	leave = proc(obj: ^wl.Object, serial: u32, surface: ^wl.Object) {
 		emit("pointer_leave")
 	},
 	motion = proc(obj: ^wl.Object, time: u32, x, y: wl.Fixed) {
 		emit("motion %d %d", wl.fixed_to_int(x), wl.fixed_to_int(y))
+		app.ptr_x, app.ptr_y = int(wl.fixed_to_int(x)), int(wl.fixed_to_int(y))
 	},
 	button = proc(obj: ^wl.Object, serial: u32, time: u32, button: u32, state: u32) {
 		emit("button %d %s", button, state == 1 ? "pressed" : "released")
 		if app.has_drag && button == 272 && state == 1 && app.dd != nil {
 			start_drag(serial)
+		}
+		if app.popup_mode && button == 273 && state == 1 {
+			open_popup()
 		}
 	},
 	axis = proc(obj: ^wl.Object, time: u32, axis: u32, value: wl.Fixed) {
@@ -403,6 +440,52 @@ draw :: proc(w, h: int) {
 // scaled to 40x40, placed below subsurface 1 at (60,40) (overlapping it).
 // Input: subsurface 1 has an empty input region (the pointer goes through it, as with
 // Firefox's content subsurface); subsurface 2 takes input only on its right half.
+// --popup: a 120x90 popup at the pointer, flipped by the compositor when it does not
+// fit on the output.
+open_popup :: proc() {
+	if app.popup != nil || app.spb == nil || app.viewporter == nil {
+		return
+	}
+	pos := wl.xdg_wm_base_create_positioner(app.wm_base)
+	wl.xdg_positioner_set_size(pos, 120, 90)
+	wl.xdg_positioner_set_anchor_rect(pos, i32(app.ptr_x), i32(app.ptr_y), 1, 1)
+	wl.xdg_positioner_set_anchor(pos, u32(wl.Xdg_Positioner_Anchor.bottom_right))
+	wl.xdg_positioner_set_gravity(pos, u32(wl.Xdg_Positioner_Gravity.bottom_right))
+	wl.xdg_positioner_set_constraint_adjustment(pos,
+		u32(wl.Xdg_Positioner_Constraint_Adjustment.flip_x) | u32(wl.Xdg_Positioner_Constraint_Adjustment.flip_y))
+	app.popup_surface = wl.wl_compositor_create_surface(app.compositor)
+	app.popup_xdg = wl.xdg_wm_base_get_xdg_surface(app.wm_base, app.popup_surface)
+	app.popup_xdg.handlers = &popup_xdg_events
+	app.popup = wl.xdg_surface_get_popup(app.popup_xdg, app.xdg, pos)
+	app.popup.handlers = &popup_events
+	wl.xdg_positioner_destroy(pos)
+	wl.wl_surface_commit(app.popup_surface)
+}
+
+popup_xdg_events := wl.Xdg_Surface_Events {
+	configure = proc(obj: ^wl.Object, serial: u32) {
+		wl.xdg_surface_ack_configure(obj, serial)
+		buf := wl.wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(app.spb, 0xffffffff, 0xffffffff, 0, 0xffffffff)
+		vp := wl.wp_viewporter_get_viewport(app.viewporter, app.popup_surface)
+		wl.wp_viewport_set_destination(vp, 120, 90)
+		wl.wl_surface_attach(app.popup_surface, buf, 0, 0)
+		wl.wl_surface_commit(app.popup_surface)
+	},
+}
+
+popup_events := wl.Xdg_Popup_Events {
+	configure = proc(obj: ^wl.Object, x, y, width, height: i32) {
+		emit("popup_configure %d %d %d %d", x, y, width, height)
+	},
+	popup_done = proc(obj: ^wl.Object) {
+		emit("popup_done")
+		wl.xdg_popup_destroy(app.popup)
+		wl.xdg_surface_destroy(app.popup_xdg)
+		wl.wl_surface_destroy(app.popup_surface)
+		app.popup, app.popup_xdg, app.popup_surface = nil, nil, nil
+	},
+}
+
 add_subsurfaces :: proc() {
 	if app.subcomp == nil || app.viewporter == nil || app.spb == nil {
 		emit("error missing subsurface protocols")
@@ -764,6 +847,11 @@ main :: proc() {
 			app.fractional = true
 		case args[i] == "--auto-scale":
 			app.auto_scale = true
+		case args[i] == "--popup":
+			app.popup_mode = true
+		case args[i] == "--fullscreen" && i + 1 < len(args):
+			i += 1
+			app.fullscreen = args[i]
 		case args[i] == "--title" && i + 1 < len(args):
 			i += 1
 			app.title = args[i]
@@ -824,6 +912,20 @@ main :: proc() {
 	if app.deco_mgr != nil && !app.csd {
 		deco := wl.zxdg_decoration_manager_v1_get_toplevel_decoration(app.deco_mgr, app.toplevel)
 		wl.zxdg_toplevel_decoration_v1_set_mode(deco, u32(wl.Zxdg_Toplevel_Decoration_V1_Mode.server_side))
+	}
+	if app.fullscreen != "" {
+		wl.connection_roundtrip(conn) // the wl_output names
+		target: ^wl.Object
+		for o in app.outputs {
+			if output_name(o) == app.fullscreen {
+				target = o
+			}
+		}
+		if target == nil && app.fullscreen != "any" {
+			fmt.eprintln("test_client: no output", app.fullscreen)
+			os.exit(1)
+		}
+		wl.xdg_toplevel_set_fullscreen(app.toplevel, target)
 	}
 	wl.wl_surface_commit(app.surface)
 	emit("ready")

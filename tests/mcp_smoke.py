@@ -126,6 +126,30 @@ print("ok: set_scale 1.5 -> 2 (screenshots follow, out of range refused)")
 proc.stdin.close()
 proc.wait(timeout=5)
 
+# Two outputs: autode mcp passes --output on; get_state.outputs, output screenshots,
+# move_window to an output.
+proc = subprocess.Popen(["./build/autode", "mcp", "--output", "640x480", "--output", "320x240", "--clock", "12:00"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
+rpc("notifications/initialized", notify=True)
+schemas = {t["name"]: t["inputSchema"] for t in rpc("tools/list")["tools"]}
+for name in ("screenshot", "move_window", "wait_for_change", "wait_for_stable"):
+    assert "output" in schemas[name]["properties"], name
+outs = text(tool("get_state"))["outputs"]
+assert [(o["name"], o["x"], o["width"], o["primary"]) for o in outs] == [("AUTODE-1", 0, 640, True), ("AUTODE-2", 640, 320, False)], outs
+m = shot_meta()
+assert (m["width"], m["height"]) == (960, 480), m
+m = shot_meta(output="AUTODE-2")
+assert (m["x"], m["width"], m["height"]) == (640, 320, 240), m
+tool("launch_app", command=["./build/test_client", "--size", "200x150"])
+win = text(tool("wait_for_window", title="Auto DE Test Client"))
+assert win["output"] == "AUTODE-1", win
+w = text(tool("move_window", window_id=win["id"], output="AUTODE-2"))
+assert (w["x"], w["output"]) == (656, "AUTODE-2"), w
+print("ok: two outputs (get_state.outputs, output screenshot, move_window output)")
+proc.stdin.close()
+proc.wait(timeout=5)
+
 # The ready line gains xdisplay= with --xwayland; the control path must still parse.
 import shutil
 if shutil.which("Xwayland"):

@@ -10,8 +10,6 @@ CASCADE_STEP :: 24
 BORDER :: 4    // window frame thickness
 TITLE_H :: 18  // title bar height
 
-cascade_index: int
-
 // Protocol side of a managed window: xdg_toplevel (xdg.odin) or an X11
 // window through Xwayland (xwm_window.odin). Code outside the backend files
 // uses the window_* procedures below instead of switching on this.
@@ -38,6 +36,9 @@ Window :: struct {
 	ssd:         bool, // we draw the frame (server-side decorations)
 	resizing:    bool,
 	restore:     render.Rect, // content rect before maximize
+	fs_restore:  render.Rect, // content rect before fullscreen
+	fs_output:   ^Output,     // the output it is fullscreen on (nil when not)
+	parent_id:   u32,         // xdg_toplevel.set_parent (X11: WM_TRANSIENT_FOR, see window_parent)
 }
 
 // Surfaces drawn above windows and the taskbar, topmost last. Only xdg popups
@@ -176,10 +177,44 @@ surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
 	return 0, 0, false
 }
 
-// The primary output above the taskbar.
-work_area :: proc() -> render.Rect {
-	r := primary_output().rect
-	return {r.x, r.y, r.w, r.h - TASKBAR_HEIGHT}
+// The area of an output for windows: above the taskbar on the primary output, the
+// whole output elsewhere.
+work_area :: proc(o: ^Output) -> render.Rect {
+	r := o.rect
+	if o == primary_output() {
+		r.h -= TASKBAR_HEIGHT
+	}
+	return r
+}
+
+// The window a window belongs to (a dialog's parent), or nil.
+window_parent :: proc(w: ^Window) -> ^Window {
+	if w.parent_id != 0 {
+		return find_window(w.parent_id)
+	}
+	if xw, ok := w.backend.(^X11_Window); ok && xw.transient_for != 0 {
+		if p := xwm_find(xw.transient_for); p != nil {
+			return p.window
+		}
+	}
+	return nil
+}
+
+// The output a new window opens on: its parent's, else the one with the pointer.
+placement_output :: proc(w: ^Window) -> ^Output {
+	if p := window_parent(w); p != nil && p != w && p.mapped {
+		return window_output(p)
+	}
+	o, _, _ := output_nearest(seat.px, seat.py)
+	return o
+}
+
+// The output a window is on, or will open on while it is not placed yet.
+window_target_output :: proc(w: ^Window) -> ^Output {
+	if w.fs_output != nil {
+		return w.fs_output
+	}
+	return w.placed ? window_output(w) : placement_output(w)
 }
 
 Insets :: struct {
@@ -188,7 +223,15 @@ Insets :: struct {
 
 // Space taken by server-side decorations around the content.
 decor_insets :: proc(w: ^Window) -> Insets {
-	if !w.ssd || w.fullscreen {
+	if w.fullscreen {
+		return {}
+	}
+	return frame_insets(w)
+}
+
+// The decorations of the window when it is not fullscreen.
+frame_insets :: proc(w: ^Window) -> Insets {
+	if !w.ssd {
 		return {}
 	}
 	return {BORDER, BORDER + TITLE_H + 1, BORDER, BORDER}
@@ -218,23 +261,36 @@ window_map :: proc(w: ^Window) {
 		ins := decor_insets(w)
 		fw := g.w + ins.l + ins.r
 		fh := g.h + ins.t + ins.b
-		wa := work_area()
-		x := CASCADE_START + cascade_index * CASCADE_STEP
-		y := CASCADE_START + cascade_index * CASCADE_STEP
-		if x + fw > wa.w || y + fh > wa.h {
-			cascade_index = 0
-			x = CASCADE_START
-			y = CASCADE_START
+		// One cascade per output, from its top-left corner (a window that starts
+		// fullscreen: on that output, where it goes when it leaves fullscreen).
+		o := w.fs_output != nil ? w.fs_output : placement_output(w)
+		if w.fs_output != nil {
+			fw, fh = 0, 0 // its size out of fullscreen is not known yet
 		}
-		cascade_index += 1
+		wa := work_area(o)
+		x := wa.x + CASCADE_START + o.cascade * CASCADE_STEP
+		y := wa.y + CASCADE_START + o.cascade * CASCADE_STEP
+		if x + fw > wa.x + wa.w || y + fh > wa.y + wa.h {
+			o.cascade = 0
+			x = wa.x + CASCADE_START
+			y = wa.y + CASCADE_START
+		}
+		o.cascade += 1
 		if w.maximized {
 			x = wa.x
 			y = wa.y
 		}
+		if fo := w.fs_output; fo != nil {
+			// Fullscreen from the start: it goes to the cascade position when it
+			// leaves fullscreen, at the size the client picks.
+			fi := frame_insets(w)
+			w.fs_restore = {x + fi.l, y + fi.t, 0, 0}
+			x, y = fo.rect.x, fo.rect.y
+		}
 		window_set_position(w, x + ins.l, y + ins.t)
 	}
-	// Tell the client which output it is on.
-	surface_enter_output(window_surface(w))
+	// Tell the client which outputs it is on.
+	outputs_sweep()
 	window_focus(w)
 	damage_all()
 }
@@ -314,16 +370,21 @@ srv_focus_lost :: proc() {
 	xwm_focus_changed()
 }
 
-window_set_maximized :: proc(w: ^Window, maximized: bool) {
+// Maximize on output o (nil: the window's output), or restore.
+window_set_maximized :: proc(w: ^Window, maximized: bool, o: ^Output = nil) {
 	if w.maximized == maximized {
 		window_configure(w) // must always reply
 		return
 	}
 	w.maximized = maximized
 	ins := decor_insets(w)
+	if w.fullscreen {
+		window_configure(w) // applied when fullscreen ends
+		return
+	}
 	if maximized {
 		w.restore = window_content_rect(w)
-		wa := work_area()
+		wa := work_area(o != nil ? o : window_target_output(w))
 		w.req_w = wa.w - ins.l - ins.r
 		w.req_h = wa.h - ins.t - ins.b
 		if w.placed {
@@ -337,6 +398,41 @@ window_set_maximized :: proc(w: ^Window, maximized: bool) {
 		} else {
 			w.req_w = 0
 			w.req_h = 0
+		}
+	}
+	window_configure(w)
+	damage_all()
+}
+
+// Fullscreen on output o (nil: the window's main output), or back to the geometry
+// it had before. A fullscreen window has no frame, covers the output and, as the
+// topmost window of the primary output, hides the taskbar (taskbar_hidden).
+window_set_fullscreen :: proc(w: ^Window, fullscreen: bool, o: ^Output = nil) {
+	if fullscreen {
+		target := o != nil ? o : window_target_output(w)
+		if !w.fullscreen {
+			w.fs_restore = w.placed ? window_content_rect(w) : {} // window_map sets it
+		}
+		w.fullscreen = true
+		w.fs_output = target
+		w.req_w, w.req_h = target.rect.w, target.rect.h
+		if w.placed {
+			window_set_position(w, target.rect.x, target.rect.y)
+		}
+	} else if w.fullscreen {
+		w.fullscreen = false
+		w.fs_output = nil
+		ins := decor_insets(w)
+		if w.maximized {
+			wa := work_area(output_of_rect(w.fs_restore))
+			w.req_w = wa.w - ins.l - ins.r
+			w.req_h = wa.h - ins.t - ins.b
+			window_set_position(w, wa.x + ins.l, wa.y + ins.t)
+		} else if w.fs_restore != {} {
+			window_set_position(w, w.fs_restore.x, w.fs_restore.y)
+			w.req_w, w.req_h = w.fs_restore.w, w.fs_restore.h // 0: the client picks
+		} else {
+			w.req_w, w.req_h = 0, 0
 		}
 	}
 	window_configure(w)
@@ -400,6 +496,7 @@ render_damaged :: proc() -> bool {
 	if !outputs_damaged() {
 		return false
 	}
+	outputs_sweep()
 	shell_layout()
 	for o in srv.outputs {
 		if o.damaged {
@@ -423,7 +520,7 @@ render_output :: proc(o: ^Output) {
 		if !window_visible(w) {
 			continue
 		}
-		if w.ssd {
+		if w.ssd && !w.fullscreen {
 			shell_draw_frame(cv, w)
 		}
 		s := window_surface(w)
@@ -433,7 +530,9 @@ render_output :: proc(o: ^Output) {
 		x, y, _ := surface_screen_pos(s)
 		draw_surface_tree(cv, s, x, y)
 	}
-	shell_draw_taskbar(cv)
+	if !taskbar_hidden() {
+		shell_draw_taskbar(cv)
+	}
 	for o in srv.overlays {
 		s := overlay_surface(o)
 		if s == nil || draw_x_native(cv, s) {

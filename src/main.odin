@@ -3,19 +3,22 @@ package main
 
 import "core:fmt"
 import "core:os"
-import "core:strconv"
-import "core:strings"
 import "autode:server"
 
 USAGE :: `usage:
-  autode run [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--xwayland-native] [--debug] [--quiet] [-- command args...]
+  autode run [--size WxH | --output WxH[@N][+X+Y] ...] [--scale N] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--xwayland-native] [--debug] [--quiet] [-- command args...]
       Start a session (headless by default). Prints "AUTODE_READY display=... control=..." when ready.
+      --size WxH      one output of this logical size (default 1920x1080)
+      --output WxH[@N][+X+Y]  an output; repeat for more. The first is the primary
+                      output (with the taskbar). Without +X+Y it goes right of the
+                      previous one, top-aligned. @N: its scale (default --scale)
       --scale N       output scale 1 to 4, also fractional (1.25, 1.5; rounded to 1/120): apps
                       render N times larger in physical pixels; --size, the window manager
                       and the control API stay logical
       --nested        also show the session in a window on your desktop (view only)
       --interactive   like --nested, and forward your mouse/keyboard into the session
-      --config FILE   INI file with [session] clock=/xwayland=/xwayland_scale=/scale= and [app.*] name=/exec= start menu entries
+      --config FILE   INI file with [session] clock=/xwayland=/xwayland_scale=/scale=,
+                      [output.N] size=/scale=/position= and [app.*] name=/exec= start menu entries
       --clock HH:MM   freeze the taskbar clock (for deterministic screenshots)
       --isolate-home  launch apps with a fresh empty HOME (no personal settings/data)
       --xwayland      run X11 apps through Xwayland (started on the first X connection);
@@ -26,7 +29,7 @@ USAGE :: `usage:
   autode ctl [--socket PATH] [--out FILE] <method> [{json params} | key=value ...]
       Send one control request and print the JSON response.
       --out FILE writes a screenshot's PNG to FILE instead of printing base64.
-  autode mcp [--attach CTL_SOCKET] [--size WxH] [--scale N] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested] [--xwayland] [--xwayland-native]
+  autode mcp [--attach CTL_SOCKET] [--size WxH | --output ...] [--scale N] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested] [--xwayland] [--xwayland-native]
       MCP server on stdio for AI agents. Starts its own headless session unless --attach is given.
 `
 
@@ -56,6 +59,9 @@ cmd_run :: proc(args: []string) -> int {
 	// 1080p: most apps fit; --size can go smaller (tests use small screens).
 	opts := server.Options{width = 1920, height = 1080}
 	config_loaded := false
+	has_size := false
+	outputs: [dynamic]server.Output_Spec
+	config_outputs: []server.Output_Spec
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
 		switch {
@@ -102,6 +108,7 @@ cmd_run :: proc(args: []string) -> int {
 			}
 			opts.xwayland = opts.xwayland || cfg.xwayland
 			opts.xwayland_native = opts.xwayland_native || cfg.xwayland_native
+			config_outputs = cfg.outputs[:]
 		case a == "--scale" && i + 1 < len(args):
 			i += 1
 			s, err := server.parse_scale(args[i])
@@ -110,9 +117,18 @@ cmd_run :: proc(args: []string) -> int {
 				return 2
 			}
 			opts.scale120 = s
+		case a == "--output" && i + 1 < len(args):
+			i += 1
+			spec, err := server.parse_output_spec(args[i])
+			if err != "" {
+				fmt.eprintln(err)
+				return 2
+			}
+			append(&outputs, spec)
 		case a == "--size" && i + 1 < len(args):
 			i += 1
-			w, h, ok := parse_size(args[i])
+			has_size = true
+			w, h, ok := server.parse_size(args[i])
 			if !ok {
 				fmt.eprintfln("invalid size %q (expected WxH)", args[i])
 				return 2
@@ -127,16 +143,15 @@ cmd_run :: proc(args: []string) -> int {
 	if !config_loaded {
 		opts.apps = server.default_apps()
 	}
-	return server.run(opts)
-}
-
-parse_size :: proc(s: string) -> (w, h: int, ok: bool) {
-	parts := strings.split(s, "x", context.temp_allocator)
-	if len(parts) != 2 {
-		return
+	// --size and --output on the command line win over [output.N] in the config.
+	switch {
+	case has_size && len(outputs) > 0:
+		fmt.eprintln("use --size or --output, not both")
+		return 2
+	case len(outputs) > 0:
+		opts.outputs = outputs[:]
+	case !has_size:
+		opts.outputs = config_outputs
 	}
-	w = strconv.parse_int(parts[0]) or_return
-	h = strconv.parse_int(parts[1]) or_return
-	ok = w >= 320 && h >= 240 && w <= 8192 && h <= 8192
-	return
+	return server.run(opts)
 }

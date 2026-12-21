@@ -15,6 +15,11 @@ import "core:strings"
 //                            ; "magnified" (the default) magnifies them
 //   scale = 2                ; output scale (like --scale)
 //
+//   [output.1]               ; outputs (like --output), in the order of N; the first
+//   size = 1920x1080         ; is the primary output
+//   scale = 1.5              ; optional: the session scale
+//   position = 0,0           ; optional: right of the previous output, top-aligned
+//
 //   [app.1-terminal]         ; start menu entries, sorted by section name
 //   name = Terminal
 //   exec = alacritty --option value
@@ -25,6 +30,15 @@ Config :: struct {
 	xwayland: bool,
 	xwayland_native: bool, // xwayland_scale = native (implies xwayland)
 	scale120: int, // 0 = not set
+	outputs:  [dynamic]Output_Spec,
+}
+
+// One output of the layout, from --output WxH[@SCALE][+X+Y] or an [output.N] section.
+Output_Spec :: struct {
+	w, h:     int,
+	scale120: int, // 0 = the session scale
+	x, y:     int,
+	has_pos:  bool,
 }
 
 // err is set for a file that was read but has an invalid value.
@@ -54,6 +68,49 @@ load_config :: proc(path: string) -> (cfg: Config, ok: bool, err: string) {
 			}
 		}
 	}
+	// [output.N], in the order of N.
+	Numbered :: struct {
+		n:    int,
+		name: string,
+	}
+	outs: [dynamic]Numbered
+	defer delete(outs)
+	for name in m {
+		if strings.has_prefix(name, "output.") {
+			n, nok := strconv.parse_int(name[len("output."):])
+			if !nok {
+				return cfg, false, fmt.tprintf("[%s]: expected [output.N]", name)
+			}
+			append(&outs, Numbered{n, name})
+		}
+	}
+	slice.sort_by(outs[:], proc(a, b: Numbered) -> bool { return a.n < b.n })
+	for o in outs {
+		sec := m[o.name]
+		spec: Output_Spec
+		ok_size: bool
+		spec.w, spec.h, ok_size = parse_size(sec["size"])
+		if !ok_size {
+			return cfg, false, fmt.tprintf("[%s]: size must be WxH (320x240 to 8192x8192)", o.name)
+		}
+		if v, has := sec["scale"]; has {
+			spec.scale120, err = parse_scale(v)
+			if err != "" {
+				return cfg, false, fmt.tprintf("[%s]: %s", o.name, err)
+			}
+		}
+		if v, has := sec["position"]; has {
+			xs, _, ys := strings.partition(v, ",")
+			x, xok := strconv.parse_int(strings.trim_space(xs))
+			y, yok := strconv.parse_int(strings.trim_space(ys))
+			if !xok || !yok {
+				return cfg, false, fmt.tprintf("[%s]: position must be X,Y", o.name)
+			}
+			spec.x, spec.y, spec.has_pos = x, y, true
+		}
+		append(&cfg.outputs, spec)
+	}
+
 	sections: [dynamic]string
 	defer delete(sections)
 	for name in m {
@@ -75,6 +132,48 @@ load_config :: proc(path: string) -> (cfg: Config, ok: bool, err: string) {
 		append(&cfg.apps, App_Entry{name = label, command = cmd})
 	}
 	return cfg, true, ""
+}
+
+// A size WxH, from 320x240 to 8192x8192 (--size, --output, [output.N] size).
+parse_size :: proc(s: string) -> (w, h: int, ok: bool) {
+	ws, sep, hs := strings.partition(strings.trim_space(s), "x")
+	if sep == "" {
+		return
+	}
+	w = strconv.parse_int(ws) or_return
+	h = strconv.parse_int(hs) or_return
+	ok = w >= 320 && h >= 240 && w <= 8192 && h <= 8192
+	return
+}
+
+// --output WxH[@SCALE][+X+Y]: 1920x1080, 1280x1024@1.5, 1280x1024+1920+0.
+parse_output_spec :: proc(s: string) -> (spec: Output_Spec, err: string) {
+	bad := fmt.tprintf("invalid output %q (expected WxH[@SCALE][+X+Y])", s)
+	rest := s
+	if i := strings.index_byte(rest, '+'); i >= 0 {
+		pos := rest[i + 1:]
+		rest = rest[:i]
+		xs, sep, ys := strings.partition(pos, "+")
+		x, xok := strconv.parse_int(xs, 10)
+		y, yok := strconv.parse_int(ys, 10)
+		if sep == "" || !xok || !yok {
+			return {}, bad
+		}
+		spec.x, spec.y, spec.has_pos = x, y, true
+	}
+	size, at, scale := strings.partition(rest, "@")
+	ok: bool
+	spec.w, spec.h, ok = parse_size(size)
+	if !ok {
+		return {}, bad
+	}
+	if at != "" {
+		spec.scale120, err = parse_scale(scale)
+		if err != "" {
+			return {}, err
+		}
+	}
+	return spec, ""
 }
 
 // Output scale from --scale or [session] scale, in 120ths: 1 to 4, rounded to the

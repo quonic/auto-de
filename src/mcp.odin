@@ -27,6 +27,9 @@ get_state lists every window (id, title, frame and content rectangles, focus) an
 instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text types any Unicode text.
 Drag-and-drop between Wayland apps works with drag (paced press, move, release); get_state.last_drop tells whether the target took it.
 drop drops text, files or other data from outside onto a window, as if dragged from a file manager.
+A session can have several outputs (monitors) side by side in one coordinate space: get_state.outputs lists them (name AUTODE-1 ..., x, y,
+width, height, scale; the first is the primary, with the taskbar) and each window's output. New windows open on the output under the pointer.
+A screenshot of the whole desktop covers every output (black where there is none); pass output="AUTODE-2" for one output.
 X11-only apps need the server started with --xwayland (get_state.xwayland.state is then not "off"); launch_app x11=true forces an app onto X11.`
 
 Tool :: struct {
@@ -40,13 +43,14 @@ POINT_PROPS :: `"x":{"type":"number","description":"Screen x in pixels"},"y":{"t
 BUTTON_PROP :: `"button":{"type":"string","enum":["left","right","middle"],"description":"Default left"}`
 REGION_PROP :: `"region":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["x","y","width","height"]}`
 TIMEOUT_PROP :: `"timeout_ms":{"type":"integer","description":"Default 10000"}`
+OUTPUT_PROP :: `"output":{"type":"string","description":"Only this output (name from get_state.outputs, e.g. \"AUTODE-2\"); not with window_id or region"}`
 
 TOOLS := []Tool {
 	{"screenshot", "screenshot",
-		"Capture the screen (or one window / region) as a PNG image. Returns the image plus its offset and scale (image pixels per logical pixel).",
-		`{"type":"object","properties":{"window_id":{"type":"integer","description":"Capture only this window (including its frame)"},` + REGION_PROP + `,"scale":{"type":"number","description":"Downscale factor in (0,1] of the physical image. Default: the logical size (1 / output scale; 1 at output scale 1). 1 = full physical image"},"include_cursor":{"type":"boolean","description":"Draw the mouse cursor, default false"}}}`},
+		"Capture the screen (every output, or one output / window / region) as a PNG image. Returns the image plus its offset and scale (image pixels per logical pixel).",
+		`{"type":"object","properties":{"window_id":{"type":"integer","description":"Capture only this window (including its frame)"},` + REGION_PROP + `,` + OUTPUT_PROP + `,"scale":{"type":"number","description":"Downscale factor in (0,1] of the physical image. Default: the logical size (1 / output scale; 1 at output scale 1). 1 = full physical image"},"include_cursor":{"type":"boolean","description":"Draw the mouse cursor, default false"}}}`},
 	{"get_state", "get_state",
-		"Structured description of the desktop: output size (logical) and scale, windows (id, title, app_id, pid, backend wayland/x11, frame x/y/width/height, content rect, focused/minimized/maximized), desktop UI elements with ids and bounds, pointer position, keyboard focus and modifiers, the running drag-and-drop (drag) and the result of the last one (last_drop). All coordinates are logical.",
+		"Structured description of the desktop: outputs (name, logical position and size, scale; output = the primary one), windows (id, title, app_id, pid, backend wayland/x11, frame x/y/width/height, content rect, focused/minimized/maximized/fullscreen, output), desktop UI elements with ids and bounds, pointer position, keyboard focus and modifiers, the running drag-and-drop (drag) and the result of the last one (last_drop). All coordinates are logical.",
 		`{"type":"object","properties":{}}`},
 	{"click", "mouse_click",
 		"Move the mouse and click. Give x/y or target. count=2 double-clicks.",
@@ -80,8 +84,8 @@ TOOLS := []Tool {
 	{"window_action", "focus",
 		"Focus, close, minimize, maximize or restore a window by id.",
 		`{"type":"object","properties":{"window_id":{"type":"integer"},"action":{"type":"string","enum":["focus","close","minimize","maximize","restore"]}},"required":["window_id","action"]}`},
-	{"move_window", "move", "Move a window so its outer frame's top-left is at x/y.",
-		`{"type":"object","properties":{"window_id":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"}},"required":["window_id","x","y"]}`},
+	{"move_window", "move", "Move a window so its outer frame's top-left is at x/y. With output, move it to that output: x/y are then optional and relative to the output's top-left (default: the same position relative to its output, kept inside the new one); a maximized or fullscreen window stays so there.",
+		`{"type":"object","properties":{"window_id":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"},"output":{"type":"string","description":"Output name from get_state.outputs"}},"required":["window_id"]}`},
 	{"resize_window", "resize", "Ask a window to resize its content area. The app decides the final size; check get_state.",
 		`{"type":"object","properties":{"window_id":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["window_id","width","height"]}`},
 	{"wait_for_window", "wait_for_window",
@@ -91,11 +95,11 @@ TOOLS := []Tool {
 		"Wait until no app has visibly changed for quiet_ms (default 500). Identical repaints and blinking text carets are ignored (strict=true counts every redraw). Good after typing or clicking.",
 		`{"type":"object","properties":{"quiet_ms":{"type":"integer"},"strict":{"type":"boolean"},` + TIMEOUT_PROP + `}}`},
 	{"wait_for_change", "wait_for_change",
-		"Wait until the pixels of the screen, a region or a window differ from when this was called.",
-		`{"type":"object","properties":{"window_id":{"type":"integer"},` + REGION_PROP + `,` + TIMEOUT_PROP + `}}`},
+		"Wait until the pixels of the screen, an output, a region or a window differ from when this was called.",
+		`{"type":"object","properties":{"window_id":{"type":"integer"},` + REGION_PROP + `,` + OUTPUT_PROP + `,` + TIMEOUT_PROP + `}}`},
 	{"wait_for_stable", "wait_for_stable",
-		"Wait until the pixels of the screen, a region or a window stay unchanged for quiet_ms (default 500).",
-		`{"type":"object","properties":{"window_id":{"type":"integer"},` + REGION_PROP + `,"quiet_ms":{"type":"integer"},` + TIMEOUT_PROP + `}}`},
+		"Wait until the pixels of the screen, an output, a region or a window stay unchanged for quiet_ms (default 500).",
+		`{"type":"object","properties":{"window_id":{"type":"integer"},` + REGION_PROP + `,` + OUTPUT_PROP + `,"quiet_ms":{"type":"integer"},` + TIMEOUT_PROP + `}}`},
 	{"drop", "drop",
 		"Drop data onto a window at x/y (or target) by drag-and-drop from outside, as a file manager would: text, files (absolute paths, sent as text/uri-list) or mime + data. Waits until the app accepts and finishes. Returns dropped (false: the app refused it), finished (false: the app took the drop but never confirmed), window_id, mime and action. Wayland windows only.",
 		`{"type":"object","properties":{` + POINT_PROPS + `,"text":{"type":"string"},"files":{"type":"array","items":{"type":"string"},"description":"Absolute file paths"},"mime":{"type":"string","description":"Mime type of data, e.g. text/html"},"data":{"type":"string"},"action":{"type":"string","description":"copy (default), move, ask, or a comma list such as \"copy,move\""},"timeout_ms":{"type":"integer","description":"For accept and for finish, default 3000"}}}`},
@@ -127,7 +131,7 @@ cmd_mcp :: proc(args: []string) -> int {
 		case a == "--attach" && i + 1 < len(args):
 			i += 1
 			attach = args[i]
-		case (a == "--size" || a == "--scale" || a == "--config" || a == "--clock") && i + 1 < len(args):
+		case (a == "--size" || a == "--output" || a == "--scale" || a == "--config" || a == "--clock") && i + 1 < len(args):
 			append(&run_args, a, args[i + 1])
 			i += 1
 		case a == "--isolate-home" || a == "--nested" || a == "--xwayland" || a == "--xwayland-native":

@@ -1095,41 +1095,41 @@ Notes on what was built:
 
 #### 11.2 Multiple outputs, one scale
 
-- [ ] `--output WxH[@SCALE][+X+Y]` (repeatable) and `[output.N]` in the config file, with the
+- [x] `--output WxH[@SCALE][+X+Y]` (repeatable) and `[output.N]` in the config file, with the
       layout rules above. A `@SCALE` that is not equal to the session scale gives
       `mixed output scales not supported yet` until 11.6. `autode mcp` passes `--output` on.
       Usage text, USAGE.md. The ready line adds `outputs=N` when there is more than one.
-- [ ] One `wl_output` global per output: `geometry` x/y = logical position, physical size in mm
+- [x] One `wl_output` global per output: `geometry` x/y = logical position, physical size in mm
       from the logical size, mode, scale, `name`/`description`. One `zxdg_output_v1` per output
       with the logical position and size.
-- [ ] `wl_surface.enter`/`leave` from the overlap of a surface with each output, updated when a
+- [x] `wl_surface.enter`/`leave` from the overlap of a surface with each output, updated when a
       window maps, unmaps, moves or resizes, when a popup or subsurface moves, and when the
       cursor surface moves to another output. Replace the "once per surface" rule of 10.2.
-- [ ] Window manager: per-output cascade on the output with the pointer, dialogs on the
+- [x] Window manager: per-output cascade on the output with the pointer, dialogs on the
       parent's output, maximize to the main output (work area above the taskbar on the
       primary, the full output elsewhere), `configure_bounds` from the main output.
-- [ ] `xdg_toplevel.set_fullscreen(output)` and `unset_fullscreen` (fullscreen state, the
+- [x] `xdg_toplevel.set_fullscreen(output)` and `unset_fullscreen` (fullscreen state, the
       output's rect, no frame, stacked above the taskbar). X windows: `_NET_WM_STATE_FULLSCREEN`
       the same way.
-- [ ] Popup constraints use the main output of the parent (`popup_compute_position`). X
+- [x] Popup constraints use the main output of the parent (`popup_compute_position`). X
       override-redirect windows are not moved (X clients place them).
-- [ ] Pointer clamp to the nearest output. `mouse_*` and element targets keep global logical
+- [x] Pointer clamp to the nearest output. `mouse_*` and element targets keep global logical
       coordinates.
-- [ ] Shell: the taskbar and the Start menu on the primary output. New elements
+- [x] Shell: the taskbar and the Start menu on the primary output. New elements
       `desktop.AUTODE-2` ... for the other outputs (kind `Desktop`, the output's rect).
       `desktop` stays the work area of the primary output. CONTROL.md "Element ids".
-- [ ] Control API: `get_state.outputs` (`name`, `x`, `y`, `width`, `height`, `scale`,
+- [x] Control API: `get_state.outputs` (`name`, `x`, `y`, `width`, `height`, `scale`,
       `physical_width`, `physical_height`, `primary`), `output` on each window.
       `screenshot{output?}`, `record_start{output?}`, `wait_for_change{output?}` (a whole output;
       not together with `region` or `window_id`). `move{window_id, output}`: the same position
       relative to the new output's top-left corner, clamped. Unknown name: `no output AUTODE-7`.
-- [ ] Xwayland: check that rootless Xwayland makes one RandR output per `wl_output` with the
+- [x] Xwayland: check that rootless Xwayland makes one RandR output per `wl_output` with the
       positions from `zxdg_output_v1`, and that its X screen is the bounding box of the layout
       (`xrandr` in the X test client, or `x11_client --randr`). X windows map at the logical
       positions in both outputs.
-- [ ] `tests/test_client` prints `surface_enter`/`surface_leave` with the output name.
+- [x] `tests/test_client` prints `surface_enter`/`surface_leave` with the output name.
       `x11_client` prints its RandR outputs.
-- [ ] Integration tests with two outputs (`--output 640x480 --output 320x240`): golden of the
+- [x] Integration tests with two outputs (`--output 640x480 --output 320x240`): golden of the
       whole desktop (the black area beside the small output), a golden per output, a window
       moved to the second output gets `leave` + `enter`, a window across both outputs gets two
       `enter`s, a new window opens on the output with the pointer, maximize on each output,
@@ -1138,6 +1138,52 @@ Notes on what was built:
 
 Note: until 11.4, `--nested` with more than one output fails at startup with
 `--nested supports one output for now`.
+
+Notes on what was built:
+
+- Layout: `Output_Spec` and `parse_output_spec` / `parse_size` in `config.odin`,
+  `output_layout` in `output.odin` (rules and auto positions, up to `MAX_OUTPUTS` = 16).
+  `--size` and `--output` on the command line replace `[output.N]` from the config; both
+  together are an error. The log lists every output after the first.
+- Globals: `Global.data` is given to the bound object (`id.data`) by the registry, so
+  `bind_output` knows its `Output`. The `wl_output` globals are registered in layout order.
+- Enter/leave: `Surface.entered` is an `Output_Set` (a bit set by `Output.slot`). One
+  procedure, `outputs_sweep`, computes for every surface the outputs it overlaps (toplevels
+  with subsurfaces, overlays, the cursor surface, the drag icon) and sends the differences.
+  It runs before every frame and at once where a surface becomes visible (map, popup map,
+  set_cursor, new subsurface, X overlays), so the first enter still arrives before the first
+  frame. A surface without content counts as a 1x1 point (a cursor surface learns its scale
+  before it draws). A minimized window keeps its outputs; an unmapped surface leaves all.
+  `preferred_buffer_scale` is still sent once, with the first enter (`preferred_sent`).
+- Main output: `output_of_rect` (largest overlap, first listed on a tie, else nearest),
+  `window_output`, `output_at`, `output_nearest`. Placement: `placement_output` (the parent's
+  output, else the pointer's); `window_target_output` (while not placed). `Window.parent_id`
+  comes from `xdg_toplevel.set_parent` (it was ignored before); X11 uses `WM_TRANSIENT_FOR`.
+- Fullscreen: `window_set_fullscreen(w, on, output)`, `Window.fs_output`, `fs_restore`.
+  `decor_insets` is empty while fullscreen; `frame_insets` gives the normal frame. A window
+  that maps fullscreen cascades on its fullscreen output without counting its size, and
+  goes there when it leaves fullscreen. `maximize` while fullscreen only replies; `restore`
+  and `move` without an output end fullscreen. `taskbar_hidden()`: the topmost visible window
+  whose main output is the primary is fullscreen there (no taskbar drawing, elements or
+  hits; the Start menu closes). X11: `_NET_WM_STATE_FULLSCREEN` in the initial state and in
+  client messages, written back in `_NET_WM_STATE`; `_NET_FRAME_EXTENTS` follow.
+- `window_set_maximized` takes an optional output (`move` of a maximized window).
+- `output_phys_rect` decides the framebuffer size too (`phys_w`/`phys_h`), so outputs at a
+  fractional scale and an odd position tile without a gap and captures never read past a
+  framebuffer (11.1 used `phys(w)`, which can differ by a pixel; found here, unit-tested). The
+  Xwayland `zxdg_output_v1` in X native mode goes through the edges the same way.
+- Control: `output_param` / `output_area_param` (`no output X`, `output cannot be combined
+  with window_id or region`). `move{output}` with optional relative x/y, `window_move_to_output`.
+  `restore` ends fullscreen. `get_state.outputs`, and `output` / `fullscreen` per window.
+- Test clients: `test_client` prints `surface_enter NAME` / `surface_leave NAME` and has
+  `--popup` (a right press opens a flipping 120x90 popup at the pointer) and `--fullscreen
+  NAME|any`. `x11_client` has `--randr` (RandR 1.5 `GetMonitors`, new `src/x11/randr.odin`)
+  and `--fullscreen`.
+- Xwayland (checked, integration test): rootless Xwayland makes one RandR monitor per
+  `wl_output`, named after it, at the `zxdg_output_v1` position, on an X screen of the
+  bounding box (960x480 for 640x480 + 320x240).
+- Not done here: popups of X apps are placed by the app (as planned); the cascade of a
+  dialog does not center it on its parent (it uses the parent's output's cascade).
 
 #### 11.3 Output hotplug
 

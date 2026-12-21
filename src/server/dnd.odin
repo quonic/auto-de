@@ -115,8 +115,8 @@ drag_start_client :: proc(conn: ^wl.Connection, src: ^Data_Source, origin: ^Surf
 	drag.origin = origin
 	if icon != nil {
 		icon.role = .Dnd_Icon
-		surface_enter_output(icon)
 		drag.icon = icon
+		outputs_sweep()
 	}
 	seat.grab_surface = nil
 	pointer_set_focus(nil)

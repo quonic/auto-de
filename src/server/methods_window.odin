@@ -57,6 +57,9 @@ method_window_op :: proc(req: ^Request) {
 	case "maximize":
 		window_set_maximized(w, true)
 	case "restore":
+		if w.fullscreen {
+			window_set_fullscreen(w, false)
+		}
 		if w.maximized {
 			window_set_maximized(w, false)
 		}
@@ -65,15 +68,29 @@ method_window_op :: proc(req: ^Request) {
 	reply_ok(req)
 }
 
-// params: window_id, x, y — new top-left of the outer frame
+// params: window_id, x, y — new top-left of the outer frame; output?: move to this
+// output. With output, x and y are optional and relative to the output's top-left
+// corner; without them the window keeps its position relative to its output, clamped
+// to the new output's work area. A maximized or fullscreen window stays so on the new
+// output.
 method_window_move :: proc(req: ^Request) {
 	w := window_param(req)
 	if w == nil { return }
+	o, ok := output_param(req)
+	if !ok { return }
 	x, has_x := param_int(req, "x")
 	y, has_y := param_int(req, "y")
-	if !has_x || !has_y {
-		reply_error(req, "move needs x and y")
+	if o == nil && (!has_x || !has_y) {
+		reply_error(req, "move needs x and y, or output")
 		return
+	}
+	if o != nil {
+		window_move_to_output(w, o, has_x ? x : min(int), has_y ? y : min(int))
+		reply(req, window_info(w, 0))
+		return
+	}
+	if w.fullscreen {
+		window_set_fullscreen(w, false)
 	}
 	if w.maximized {
 		window_set_maximized(w, false)
@@ -82,6 +99,44 @@ method_window_move :: proc(req: ^Request) {
 	window_set_position(w, x + ins.l, y + ins.t)
 	damage_all()
 	reply(req, window_info(w, 0))
+}
+
+// Move a window to output o. rx, ry: the frame's position relative to the output
+// (min(int) = keep the position relative to the current output, clamped).
+window_move_to_output :: proc(w: ^Window, o: ^Output, rx, ry: int) {
+	if w.fullscreen {
+		window_set_fullscreen(w, true, o)
+		return
+	}
+	if w.maximized {
+		// Maximize again on o; the restore rect moves along with it.
+		old := window_output(w).rect
+		r := w.restore
+		w.maximized = false
+		window_set_maximized(w, true, o)
+		if r.w > 0 {
+			w.restore = {o.rect.x + r.x - old.x, o.rect.y + r.y - old.y, r.w, r.h}
+		}
+		return
+	}
+	f := window_frame_rect(w)
+	old := window_output(w).rect
+	x, y := rx, ry
+	wa := work_area(o)
+	if x == min(int) {
+		x = clamp(f.x - old.x, 0, max(wa.x - o.rect.x + wa.w - f.w, 0))
+	}
+	if y == min(int) {
+		y = clamp(f.y - old.y, 0, max(wa.y - o.rect.y + wa.h - f.h, 0))
+	}
+	window_set_position_frame(w, o.rect.x + x, o.rect.y + y)
+	damage_all()
+}
+
+// Put the top-left of the outer frame at (x, y).
+window_set_position_frame :: proc(w: ^Window, x, y: int) {
+	ins := decor_insets(w)
+	window_set_position(w, x + ins.l, y + ins.t)
 }
 
 // params: window_id, width, height — new content (client area) size.
