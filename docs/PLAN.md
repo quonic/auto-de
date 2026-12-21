@@ -1227,41 +1227,69 @@ Notes on what was built:
   `output_remove` (to the primary) and `output_configure` (the same output, with its old
   rect). A fullscreen window's `fs_restore` moves along like the maximize restore rect.
 - `output_send_change` now sends `wl_output.geometry` too (the position can change).
-- Refused with `--nested` until 11.4 gives each output its own host window.
+- Refused with `--nested` at first; 11.4 opens and closes a host window per output instead.
 - Not done here: restore rects of windows on *other* outputs that point into a removed output
   are not moved (such a window restores to where the output was).
 
 #### 11.4 Nested views: one host window per output, resize, control strip
 
-- [ ] One host `xdg_toplevel` per output. Title `Auto DE (wayland-1, AUTODE-2)`; app_id `autode`.
+- [x] One host `xdg_toplevel` per output. Title `Auto DE (wayland-1, AUTODE-2)`; app_id `autode`.
       Each host window shows one output with the buffer scale or viewport of 10.x. Closing any
       host window ends the session (as today). With 11.3: `output_add` opens a host window,
       `output_remove` closes it.
-- [ ] Host window structure: the toplevel surface carries the control strip and the letterbox
+- [x] Host window structure: the toplevel surface carries the control strip and the letterbox
       background; the session image is a subsurface with a `wp_viewport`. The image is scaled to
       fit below the strip, aspect ratio kept, centered. The initial window size is the output's
       logical size plus the strip.
-- [ ] Input mapping: host pointer positions on the image subsurface map to global logical
+- [x] Input mapping: host pointer positions on the image subsurface map to global logical
       coordinates through the fit (`output.x + local_x * output.w / shown_w`). Events on the
       strip surface go to the strip. Keys from any host window go to the session when the
       input toggle is on. The automation pointer overlay is drawn in the window of the output
       that has the pointer.
-- [ ] The host seat is always bound; the input toggle replaces the view-only rule. `--nested`
+- [x] The host seat is always bound; the input toggle replaces the view-only rule. `--nested`
       starts with input off, `--interactive` with input on. When input turns off, keys and
       buttons pressed through the host are released in the session (as on host leave today).
-- [ ] Control strip (Win95 style, drawn with `src/render`): zoom buttons `100%` and `50%`
+- [x] Control strip (Win95 style, drawn with `src/render`): zoom buttons `100%` and `50%`
       (they set the host window size; a tiling host can refuse), an `Input` toggle button, and
       the output name, size and scale as text. The strip is rendered at the host surface's
       preferred buffer scale when the host sends one.
-- [ ] `view{zoom?, input?, strip?}` method → `{mode, input, zoom, outputs}`. `no nested view` in a
+- [x] `view{zoom?, input?, strip?}` method → `{mode, input, zoom, outputs}`. `no nested view` in a
       headless session. MCP tool `view`. `get_state.view` when a nested view is open.
-- [ ] No `wp_viewporter` or `wl_subcompositor` on the host: fixed-size windows without a strip, as
+- [x] No `wp_viewporter` or `wl_subcompositor` on the host: fixed-size windows without a strip, as
       today, and `view{zoom}` gives `host cannot scale the view`.
-- [ ] Tests: the host side needs a host compositor, so it runs a second `autode run` as the
+- [x] Tests: the host side needs a host compositor, so it runs a second `autode run` as the
       host (`WAYLAND_DISPLAY` of the first session) and screenshots the host session: one host
       window per output, the strip, the fit after a host `resize`, a click on the scaled image
       arriving at the right session position, the input toggle. The session's own goldens
       do not change.
+
+Notes on what was built:
+
+- `nested.odin` keeps one `Nested_View` per output: the toplevel surface (strip and
+  letterbox, a one-shot shm buffer per redraw, at the host's `preferred_buffer_scale`) and the
+  image surface, a **desync** subsurface, so image frames do not wait for a toplevel commit.
+  The image has buffer scale 1 and a `wp_viewport` destination of the fit; its two buffers are
+  the output's physical framebuffer size.
+- Window size: the first configure with 0x0 gets the zoom size (the output's logical size ×
+  zoom, plus the strip; at least 160x114). A configure size wins when it differs from the size
+  of the configure before, or comes with a maximized, fullscreen or tiled state. A repeat of the
+  same size (hosts send one with every focus change) does not undo a zoom.
+- The strip toggle (`view{strip}`) grows or shrinks each window by the strip height, so the image
+  keeps its size.
+- The host cursor is the default `wp_cursor_shape_v1` shape when the host has it.
+- A button or key release goes where its press went (`host_buttons`, `host_keys`), so turning
+  input off mid-press never leaves anything held in the session.
+- The automation pointer is drawn into every view's image with input off; each view clips it to
+  its output, so a pointer on the edge shows in both windows.
+- The window title is `Auto DE (autode-1, AUTODE-1)` in both modes (it used to end in
+  `interactive` or `view only`; the strip's `Input` button shows that now).
+- `output_configure` and `set_scale` make the view's image buffers again (`nested_output_changed`)
+  and keep the host window size.
+- The fallback without `wp_viewporter` or `wl_subcompositor` (fixed-size windows, no strip) is
+  the old single-window code per view. The test host (autode) has both, so only the fit path is
+  covered by the integration tests.
+- The strip text is the bitmap font at the strip's buffer scale (magnified on a HiDPI host, like
+  the desktop's own text).
 
 #### 11.5 Single view
 

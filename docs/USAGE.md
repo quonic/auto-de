@@ -36,8 +36,8 @@ display `autode-N`, and scripts connect to the control socket
 | `--clock HH:MM` | Freeze the taskbar clock, for deterministic screenshots |
 | `--config FILE` | INI file with the Start menu entries and session settings (see [below](#configuration-file)) |
 | `--isolate-home` | Launch every app with a fresh, empty `HOME` |
-| `--nested` | Also show the session in a window on your desktop (view only) |
-| `--interactive` | Like `--nested`, and forward your mouse and keyboard into the session |
+| `--nested` | Also show the session on your desktop, one window per output (input off) |
+| `--interactive` | Like `--nested`, with your mouse and keyboard forwarded into the session (input on) |
 | `--xwayland` | Run X11 apps through Xwayland (see [X11 apps](#x11-apps-xwayland)) |
 | `--xwayland-native` | `--xwayland` in X native mode: at a scale above 1, X apps render at the physical size (see [HiDPI](#x11-apps-at-a-scale-above-1)) |
 | `--quiet` | Do not echo the output of launched apps to the terminal |
@@ -249,7 +249,8 @@ autode ctl --out out2.png screenshot output=AUTODE-2  # one output (default: all
 
 A screenshot or recording without `window_id`, `region` or `output` covers the whole layout,
 black where no output is. `wait_for_change` and `wait_for_stable` take `output` too.
-`--nested` supports one output for now.
+With `--nested`, each output has its own window on your desktop (see
+[Watch or take over a session](#watch-or-take-over-a-session)).
 
 **Plugging outputs in and out.** To test how an app handles a monitor that appears, goes away
 or changes size while it runs:
@@ -270,8 +271,8 @@ autode ctl output_remove output=AUTODE-2               # its windows move to AUT
   other windows move with it.
 - Names are not reused: after `AUTODE-2` is removed, the next output is `AUTODE-3`. The primary
   output cannot be removed.
-- Every change must keep the layout rules above. The changes are refused while a recording runs
-  and with `--nested`.
+- Every change must keep the layout rules above. The changes are refused while a recording
+  runs. With `--nested`, an added output gets its own window and a removed one's window closes.
 
 ## HiDPI (output scale)
 
@@ -298,7 +299,8 @@ An app that ignores the scale is magnified (pixel-doubled), and so is the deskto
 - Launched apps do not inherit the host's `GDK_SCALE`, `GDK_DPI_SCALE`, `QT_SCALE_FACTOR`,
   `QT_SCREEN_SCALE_FACTORS`, `QT_AUTO_SCREEN_SCALE_FACTOR` or `ELM_SCALE`. Set them with
   `launch {env}` to test them.
-- `--nested` shows the session at its logical size, with a physical buffer (buffer scale 2).
+- `--nested` shows each output at its logical size (at 100%), from a physical buffer that your
+  desktop scales into the window.
 
 **Fractional scales** (`--scale 1.25`, `1.5`, `1.75`; any value is rounded to the nearest
 1/120, and `get_state.output.scale` gives the value in use). At 1.5, a 640x480 session is
@@ -466,8 +468,32 @@ autode run --interactive      # ...and forward your mouse and keyboard into it
 autode mcp --nested           # watch an AI agent work
 ```
 
-The nested window is a normal Wayland client of your desktop. The session keeps its own size
-and stays deterministic. The window only shows it.
+Each output of the session gets its own window on your desktop, titled
+`Auto DE (autode-1, AUTODE-2)`, so you can arrange them as you like. The windows are normal
+Wayland clients of your desktop; the session keeps its own size and stays deterministic.
+
+- **Resize** a window freely: the session image is scaled to fit, with its aspect ratio kept
+  (the rest of the window is grey). Your desktop does the scaling, so it costs autode nothing.
+- **The control strip** at the top of each window has `100%` and `50%` (the window size: the
+  output's size or half of it), `Input` (pressed: your mouse and keyboard go into the session),
+  and the output's name, size and scale. The strip is not part of the session: screenshots and
+  recordings never show it.
+- **Input** starts off with `--nested` and on with `--interactive`. With input on, clicks and
+  wheel turns on the image and keys typed into any of the windows go into the session, at the
+  position under your pointer (through the scaling). With input off, the window shows where
+  the automation pointer is instead, and turning it off releases anything you held down.
+- A script or agent can do the same with `view`:
+
+  ```sh
+  autode ctl view zoom=0.5          # every window at half size
+  autode ctl view input=false       # take your hands off the session
+  autode ctl view strip=false       # hide the control strip
+  autode ctl view                   # {"mode":"windows","input":false,"zoom":0.5,...}
+  ```
+
+- Closing any of the windows ends the session.
+- Without `wp_viewporter` or `wl_subcompositor` on your desktop, each window has the fixed size
+  of its output, without strip or zoom (`view zoom` gives `host cannot scale the view`).
 
 ## Use from an AI agent (MCP)
 

@@ -79,6 +79,7 @@ the layout, black where no output is.
   "keyboard": {"window_id": 2, "modifiers": [], "keys_down": ""},
   "drag": null,                      // the running drag-and-drop, see "Drag and drop"
   "last_drop": null,                 // how the last one ended, null before the first
+  "view": null,                      // the nested view (see view), null when headless
   "xwayland": {"display": ":2", "state": "ready", "mode": "magnified"}   // display "", state "off", mode "" without --xwayland
 }
 ```
@@ -233,6 +234,7 @@ X11 windows take no drops and their drags do not reach Wayland windows: XDND is 
 | `output_add` | `width`, `height` (logical, 320x240 to 8192x8192), `x?`, `y?` (together; default: right of the rightmost output, top-aligned with it), `scale?` (must equal the other outputs' scale for now) | The new output, as in `get_state.outputs`. Its `wl_output` global is announced to every client; Xwayland adds a RandR monitor. The name is the next free number (`AUTODE-3` after `AUTODE-2`, also when `AUTODE-2` was removed: names are not reused). See [Output hotplug](#output-hotplug) |
 | `output_remove` | `output` | *ok*. Windows on the output move to the primary output, surfaces get `wl_surface.leave`, and clients get `wl_registry.global_remove`. Error `cannot remove the primary output` |
 | `output_configure` | `output`, `width?`, `height?`, `x?`, `y?` | The output, as in `get_state.outputs`. A new size and/or position: clients get the `wl_output` geometry and mode and the `zxdg_output_v1` position again. Fullscreen and maximized windows on the output fill it again; other windows move with it and are clamped to it |
+| `view` | `zoom?` (0.1 to 4), `input?`, `strip?` | `{mode, input, strip, zoom, outputs: [{output, width, height, zoom}]}`. The nested view (`--nested`, `--interactive`): one host window per output. `zoom` sizes every host window to the output's logical size times `zoom`, plus the control strip (a tiling host may keep its own size). `input` turns forwarding of host mouse and keyboard input on or off (off releases the keys and buttons the host pressed). `strip` shows or hides the control strip. In the reply, `width`/`height` are each host window's size and `zoom` its image pixels per session pixel; the top-level `zoom` is the primary output's. Errors: `no nested view` in a headless session, `host cannot scale the view` (`zoom`, `strip`) when the host lacks `wp_viewporter` or `wl_subcompositor`. `get_state.view` has the same object (`null` when headless) |
 | `clipboard_get` | none | `{text, mime}`. Both are `null` when the clipboard is empty. With `--xwayland` it also reads the X `CLIPBOARD` when an X app owns it |
 | `clipboard_set` | `text` | *ok*. Paste it with `key combo=ctrl+v`. With `--xwayland`, X apps can paste it too |
 | `ping` | none | `"pong"` |
@@ -244,8 +246,8 @@ X11 windows take no drops and their drags do not reach Wayland windows: XDND is 
 Each change keeps the layout rules of `--output` (no overlaps, no negative positions, the
 layout starts at x 0 and y 0) and is refused with the rule it breaks, for example
 `AUTODE-3 overlaps AUTODE-1` or `the layout must start at x 0 and y 0`. All three are refused
-while a recording runs (`cannot change outputs while recording`) and with `--nested`
-(`cannot change outputs with --nested yet`).
+while a recording runs (`cannot change outputs while recording`). With `--nested`,
+`output_add` opens a host window for the new output and `output_remove` closes its window.
 
 A window on a removed output moves to the primary output: at the same position relative to
 the output's top-left corner, clamped to the primary's work area so the title bar stays
@@ -334,6 +336,7 @@ Key names are case-insensitive. A single character (`a`, `7`, `/`) is also a key
 | `drop` | `drop` | |
 | `start_menu` | `start_menu` | |
 | `set_scale` | `set_scale` | |
+| `view` | `view` | |
 | `add_output` | `output_add` | No `scale` (every output has the same scale for now) |
 | `remove_output` | `output_remove` | |
 | `configure_output` | `output_configure` | |

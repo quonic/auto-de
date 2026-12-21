@@ -271,3 +271,13 @@ xft_dpi_merge :: proc(t: ^testing.T) {
 	testing.expect_value(t, r, "*foreground: black\nXft.dpi:\t144\n")
 	free_all(context.temp_allocator)
 }
+
+@(test)
+nested_fit :: proc(t: ^testing.T) {
+	// Below a 24-pixel strip, aspect ratio kept, centered.
+	testing.expect_value(t, server.nested_fit_rect(320, 240, 320, 264, 24), render.Rect{0, 24, 320, 240})
+	testing.expect_value(t, server.nested_fit_rect(400, 300, 600, 174, 24), render.Rect{200, 24, 200, 150}) // wide: bars left and right
+	testing.expect_value(t, server.nested_fit_rect(400, 300, 200, 424, 24), render.Rect{0, 149, 200, 150}) // tall: bars above and below
+	testing.expect_value(t, server.nested_fit_rect(320, 240, 320, 240, 0), render.Rect{0, 0, 320, 240})    // no strip
+	testing.expect_value(t, server.nested_fit_rect(320, 240, 1, 25, 24), render.Rect{0, 24, 1, 1})         // never empty
+}

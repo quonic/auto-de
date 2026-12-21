@@ -115,9 +115,8 @@ Magnified is the default; native is `--xwayland-native` (see
 - **Multiple outputs, one scale.** A session can have several outputs (`--output`), but they
   all have the same scale (`--scale`, 1 to 4, integer or fractional): no per-output or
   per-window scale yet. Outputs cannot overlap (no mirroring), have no rotation, and all run at
-  60 Hz. The taskbar is on the primary output only. `--nested` shows one output only, and the
-  output hotplug methods (`output_add`, `output_remove`, `output_configure`) are refused with
-  it. See
+  60 Hz. The taskbar is on the primary output only. With `--nested` each output has its own
+  host window. See
   [USAGE.md](USAGE.md#multiple-outputs) and [USAGE.md](USAGE.md#hidpi-output-scale).
 - **Fullscreen** (`xdg_toplevel.set_fullscreen`, `_NET_WM_STATE_FULLSCREEN`) covers one whole
   output and hides the taskbar on the primary output. `_NET_WM_FULLSCREEN_MONITORS` (an X window

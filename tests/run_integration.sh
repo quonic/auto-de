@@ -41,9 +41,10 @@ wait_for() {
 	fail "timed out waiting for $pattern"
 }
 
+# check_golden NAME [screenshot params...]
 check_golden() {
 	local name=$1 shot=$WORK/$1.png
-	ctl --out "$shot" screenshot >/dev/null || fail "screenshot $name"
+	ctl --out "$shot" screenshot "${@:2}" >/dev/null || fail "screenshot $name"
 	if [[ ${UPDATE_GOLDEN:-} == 1 || ! -f $GOLDEN/$name.png ]]; then
 		cp "$shot" "$GOLDEN/$name.png"
 		echo "  updated golden $name.png"
@@ -320,7 +321,7 @@ fi
 echo "test: nested session inside this one"
 WAYLAND_DISPLAY=autode-0 "$AUTODE" run --size 320x240 --interactive --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
 NESTED_PID=$!
-ctl wait_for_window title="Auto DE (autode-1, interactive)" match=exact timeout_ms=5000 >/dev/null || fail "nested window"
+ctl wait_for_window title="Auto DE (autode-1, AUTODE-1)" match=exact timeout_ms=5000 >/dev/null || fail "nested window"
 NWIN=$(ctl get_state | python3 -I -c "import json,sys; print([w['id'] for w in json.load(sys.stdin)['windows'] if w['app_id']=='autode'][0])")
 ctl mouse_click target=window.$NWIN >/dev/null   # forwarded into the nested session
 AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl get_state | grep -q '"buttons":0' || fail "nested session state"
@@ -381,7 +382,7 @@ head -c 22 "$WORK/rec2.y4m" | grep -q 'YUV4MPEG2 W200 H100' || fail "recording a
 # A nested session at scale 2: physical host buffer with buffer scale 2, logical window size.
 WAYLAND_DISPLAY=autode-0 "$AUTODE" run --size 320x240 --scale 2 --nested --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
 NESTED_PID=$!
-ctl wait_for_window title="Auto DE (autode-1, view only)" match=exact timeout_ms=5000 >/dev/null || fail "nested window at scale 2"
+ctl wait_for_window title="Auto DE (autode-1, AUTODE-1)" match=exact timeout_ms=5000 >/dev/null || fail "nested window at scale 2"
 state_is "[w for w in d['windows'] if w['app_id'] == 'autode'][0]['content']['width'] == 320" || fail "nested window is not the logical size"
 AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl quit >/dev/null
 wait "$NESTED_PID" || fail "nested exit at scale 2"
@@ -436,7 +437,7 @@ for RUN in 1 2; do
 		# A nested session at 1.5: physical host buffer, a host viewport gives the logical size.
 		WAYLAND_DISPLAY=autode-0 "$AUTODE" run --size 320x240 --scale 1.5 --nested --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
 		NESTED_PID=$!
-		ctl wait_for_window title="Auto DE (autode-1, view only)" match=exact timeout_ms=5000 >/dev/null || fail "nested window at scale 1.5: $(cat "$WORK/nested.log")"
+		ctl wait_for_window title="Auto DE (autode-1, AUTODE-1)" match=exact timeout_ms=5000 >/dev/null || fail "nested window at scale 1.5: $(cat "$WORK/nested.log")"
 		state_is "[w for w in d['windows'] if w['app_id'] == 'autode'][0]['content']['width'] == 320" || fail "nested window at 1.5 is not the logical size"
 		AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl quit >/dev/null
 		wait "$NESTED_PID" || fail "nested exit at scale 1.5"
@@ -547,7 +548,7 @@ ctl record_stop >/dev/null || fail "record_stop (set_scale)"
 set_scale 2 2.0 1280 960
 WAYLAND_DISPLAY=autode-0 "$AUTODE" run --size 320x240 --nested --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
 NESTED_PID=$!
-NWIN=$(ctl wait_for_window title="Auto DE (autode-1, view only)" match=exact timeout_ms=5000 | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+NWIN=$(ctl wait_for_window title="Auto DE (autode-1, AUTODE-1)" match=exact timeout_ms=5000 | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 [[ -n $NWIN ]] || fail "nested window (set_scale)"
 AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl launch "{\"command\":[\"$CLIENT\",\"--size\",\"120x80\",\"--scale\",\"2\"]}" >/dev/null
 AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl wait_for_window title="Auto DE Test Client" timeout_ms=5000 >/dev/null || fail "client in the nested session"
@@ -704,6 +705,80 @@ grep -q 'cannot change outputs while recording' <<< "$OUT" || fail "output_add w
 ctl record_stop >/dev/null
 ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status (output hotplug)"
+SERVER_PID=
+
+echo "test: nested views (a host window per output, strip, fit, input toggle, view, hotplug)"
+"$AUTODE" run --size 1024x768 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+OUT=$(ctl view 2>&1) && fail "view must fail in a headless session"
+grep -q 'no nested view' <<< "$OUT" || fail "headless view error: $OUT"
+WAYLAND_DISPLAY=autode-0 "$AUTODE" run --output 320x240 --output 400x300 --interactive --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
+NESTED_PID=$!
+gctl() { AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl "$@"; }
+gstate_is() {
+	gctl get_state | python3 -I -c "
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if ($1) else 1)"
+}
+# Poll the host (or nested) state until a Python expression holds.
+until_state() {
+	local tries=30
+	while (( tries-- > 0 )); do state_is "$1" && return 0; sleep 0.1; done
+	return 1
+}
+until_gstate() {
+	local tries=30
+	while (( tries-- > 0 )); do gstate_is "$1" && return 0; sleep 0.1; done
+	return 1
+}
+for o in AUTODE-1 AUTODE-2; do
+	ctl wait_for_window title="Auto DE (autode-1, $o)" match=exact timeout_ms=5000 >/dev/null || fail "host window of $o: $(cat "$WORK/nested.log")"
+done
+# Each window: the output's logical size plus the 24-pixel strip.
+until_state "[(w['title'], w['content']['width'], w['content']['height']) for w in d['windows']] == [('Auto DE (autode-1, AUTODE-1)', 320, 264), ('Auto DE (autode-1, AUTODE-2)', 400, 324)]" \
+	|| fail "host window sizes"
+gstate_is "d['view'] == {'mode': 'windows', 'input': True, 'strip': True, 'zoom': 1.0, 'outputs': [{'output': 'AUTODE-1', 'width': 320, 'height': 264, 'zoom': 1.0}, {'output': 'AUTODE-2', 'width': 400, 'height': 324, 'zoom': 1.0}]}" \
+	|| fail "get_state.view: $(gctl view)"
+ctl move window_id=2 x=400 y=16 >/dev/null   # off window 1, whose screenshot is the golden
+gctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+check_golden nested_view_window window_id=1
+# A host resize: the image fits, aspect ratio kept (600x150 below the strip -> 200x150,
+# centered at x 200), and a click on it arrives at the right session position.
+ctl resize window_id=2 width=600 height=174 >/dev/null
+until_state "win(2)['content']['width'] == 600" || fail "host resize"
+until_gstate "d['view']['outputs'][1] == {'output': 'AUTODE-2', 'width': 600, 'height': 174, 'zoom': 0.5}" || fail "fit after a host resize: $(gctl view)"
+read -r CX CY < <(ctl get_state | python3 -I -c "import json,sys; w=[w for w in json.load(sys.stdin)['windows'] if w['id']==2][0]['content']; print(w['x'], w['y'])")
+ctl mouse_click x=$((CX + 300)) y=$((CY + 24 + 75)) >/dev/null
+until_gstate "(d['pointer']['x'], d['pointer']['y']) == (520, 150)" || fail "click on the scaled image: $(gctl get_state | grep -o '"pointer":{[^}]*}')"
+# The Input button turns forwarding off: a click on the image no longer reaches the session.
+ctl mouse_click x=$((CX + 125)) y=$((CY + 12)) >/dev/null
+until_gstate "not d['view']['input']" || fail "Input button did not turn input off"
+ctl mouse_click x=$((CX + 250)) y=$((CY + 24 + 50)) >/dev/null
+sleep 0.3
+gstate_is "(d['pointer']['x'], d['pointer']['y']) == (520, 150)" || fail "a click reached the session with input off"
+gctl view input=true | grep -q '"input":true' || fail "view input=true"
+# view: zoom sizes every window, strip hides the strip.
+gctl view zoom=0.5 >/dev/null || fail "view zoom=0.5"
+until_state "[(w['content']['width'], w['content']['height']) for w in d['windows']] == [(160, 144), (200, 174)]" || fail "host windows after zoom 0.5"
+OUT=$(gctl view zoom=5 2>&1) && fail "zoom 5 must fail"
+grep -q 'zoom must be from 0.1 to 4' <<< "$OUT" || fail "zoom range error: $OUT"
+gctl view strip=false | grep -q '"strip":false' || fail "view strip=false"
+until_state "win(1)['content']['height'] == 120" || fail "host window without the strip"
+gctl view strip=true zoom=1 >/dev/null
+until_state "[(w['content']['width'], w['content']['height']) for w in d['windows']] == [(320, 264), (400, 324)]" || fail "host windows after zoom 1"
+# Hotplug opens and closes host windows.
+gctl output_add width=320 height=240 >/dev/null || fail "output_add (nested)"
+ctl wait_for_window title="Auto DE (autode-1, AUTODE-3)" match=exact timeout_ms=5000 >/dev/null || fail "host window of an added output"
+gctl output_remove output=AUTODE-3 >/dev/null || fail "output_remove (nested)"
+until_state "'Auto DE (autode-1, AUTODE-3)' not in [w['title'] for w in d['windows']]" || fail "host window of a removed output"
+# Closing any host window ends the session.
+ctl close window_id=2 >/dev/null
+wait "$NESTED_PID" || fail "nested exit after closing a host window"
+ctl quit >/dev/null
+wait "$SERVER_PID" || fail "server exit status (nested views)"
 SERVER_PID=
 
 # X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.
