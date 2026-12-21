@@ -185,6 +185,7 @@ seat_surface_destroyed :: proc(s: ^Surface) {
 	if seat.cursor_surface == s {
 		seat.cursor_surface = nil
 	}
+	drag_surface_destroyed(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -332,6 +333,10 @@ pointer_set_focus :: proc(s: ^Surface) {
 pointer_move_to :: proc(x, y: f64) {
 	seat.px = clamp(x, 0, f64(srv.width - 1))
 	seat.py = clamp(y, 0, f64(srv.height - 1))
+	if drag.kind != .None {
+		drag_update() // the drag has the pointer (dnd.odin)
+		return
+	}
 	target := seat.grab_surface
 	if target == nil {
 		target = surface_at(seat.px, seat.py)
@@ -356,6 +361,9 @@ pointer_button :: proc(button: u32, pressed: bool) {
 			if b == button { return }
 		}
 		append(&seat.buttons_down, button)
+		if drag.kind != .None {
+			return // other buttons do nothing during a drag
+		}
 		if menu := xwm_menu_outside_click(); menu != nil {
 			// An X menu is open: the press closes it (see xwm_menu_outside_click).
 			pointer_set_focus(menu)
@@ -386,6 +394,15 @@ pointer_button :: proc(button: u32, pressed: bool) {
 			}
 		}
 		if !found { return }
+		if drag.kind == .Pointer {
+			if len(seat.buttons_down) == 0 {
+				drag_drop()
+			}
+			return
+		}
+		if drag.kind == .Automation {
+			return
+		}
 		if shell_handle_button(button, false) {
 			return
 		}
@@ -600,6 +617,10 @@ key_list_string :: proc() -> string {
 
 // Re-evaluate the surface under the pointer (windows may have moved/mapped).
 pointer_refresh :: proc() {
+	if drag.kind != .None {
+		drag_refresh()
+		return
+	}
 	if seat.grab_surface != nil {
 		return
 	}

@@ -70,6 +70,14 @@ err = rpc("tools/call", {"name": "launch_app", "arguments": {"command": "true", 
 assert err["isError"] and "Xwayland" in err["content"][0]["text"], err
 print("ok: get_state + error reporting")
 
+dpid = text(tool("launch_app", command=["./build/test_client", "--drop", "accept", "--title", "MCP Drop"]))["pid"]
+dwin = text(tool("wait_for_window", title="MCP Drop", timeout_ms=5000))
+r = text(tool("drop", target=f"window.{dwin['id']}", text="dropped by mcp"))
+assert (r["dropped"], r["finished"], r["window_id"], r["action"]) == (True, True, dwin["id"], "copy"), r
+assert "drop_data text/plain;charset=utf-8 dropped by mcp" in text(tool("app_output", pid=dpid))["stdout"]
+assert text(tool("get_state"))["last_drop"]["result"] == "finished"
+print("ok: drop onto window", dwin["id"])
+
 proc.stdin.close()
 proc.wait(timeout=5)
 

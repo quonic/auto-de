@@ -1,7 +1,7 @@
 package server
 
 // wl_data_device_manager: clipboard (selection) between clients and the
-// automation API. Drag-and-drop is not supported: start_drag cancels the source.
+// automation API. Drag-and-drop is in dnd.odin; it shares Data_Source.
 // Every transfer out of a source goes through data_source_send. Automation-owned
 // data is written by a non-blocking pipe writer on the loop, so a client that does
 // not read the pipe cannot stall the compositor. The CLIPBOARD of X apps is
@@ -21,8 +21,16 @@ Data_Source :: struct {
 	kind:    Data_Source_Kind,
 	obj:     ^wl.Object, // .Wayland only; nil once the client destroys it
 	mimes:   [dynamic]string,
-	text:    string, // .Automation: the clipboard content
+	text:    string, // .Automation: the clipboard content (or the dropped data)
 	targets: [dynamic]u32, // .X11: the X target atom of each entry of mimes
+
+	// Drag-and-drop (dnd.odin)
+	dnd_actions:     u32, // actions the source offers (set_actions)
+	dnd_actions_set: bool,
+	used:            bool, // given to start_drag: cannot become the selection
+	accepted:        bool, // the drag target accepted a mime type
+	accepted_mime:   string,
+	action:          u32, // action negotiated with the drag target
 }
 
 Selection :: struct {
@@ -49,6 +57,7 @@ data_device_manager_requests := wl.Wl_Data_Device_Manager_Requests {
 		id.on_destroy = proc(obj: ^wl.Object) {
 			src := (^Data_Source)(obj.data)
 			src.obj = nil
+			dnd_source_destroyed(src)
 			if selection.source == src {
 				selection.source = nil
 				if !obj.conn.closing {
@@ -76,30 +85,60 @@ data_source_free :: proc(src: ^Data_Source) {
 			o.data = nil
 		}
 	}
+	dnd_source_freed(src)
 	for m in src.mimes { delete(m) }
 	delete(src.mimes)
 	delete(src.targets)
 	delete(src.text)
+	delete(src.accepted_mime)
 	free(src)
 }
 
 data_source_requests := wl.Wl_Data_Source_Requests {
 	offer = proc(obj: ^wl.Object, mime_type: string) {
 		src := (^Data_Source)(obj.data)
+		if src.used {
+			return // the offer of a running drag is fixed
+		}
 		append(&src.mimes, strings.clone(mime_type))
 	},
 	destroy = proc(obj: ^wl.Object) {},
-	set_actions = proc(obj: ^wl.Object, dnd_actions: u32) {},
+	set_actions = proc(obj: ^wl.Object, dnd_actions: u32) {
+		src := (^Data_Source)(obj.data)
+		if dnd_actions & ~DND_ALL != 0 {
+			wl.post_error(obj, u32(wl.Wl_Data_Source_Error.invalid_action_mask), "invalid action mask %d", dnd_actions)
+			return
+		}
+		if src.used {
+			wl.post_error(obj, u32(wl.Wl_Data_Source_Error.invalid_source), "set_actions after start_drag")
+			return
+		}
+		src.dnd_actions = dnd_actions
+		src.dnd_actions_set = true
+	},
 }
 
 data_device_requests := wl.Wl_Data_Device_Requests {
 	start_drag = proc(obj: ^wl.Object, source: ^wl.Object, origin: ^wl.Object, icon: ^wl.Object, serial: u32) {
-		if source != nil {
-			wl.wl_data_source_send_cancelled(source)
+		src := source == nil ? nil : (^Data_Source)(source.data)
+		if src != nil && (src.used || selection.source == src) {
+			wl.post_error(obj, u32(wl.Wl_Data_Device_Error.used_source), "source has already been used")
+			return
 		}
+		icon_s := icon == nil ? nil : surface_from(icon)
+		if icon_s != nil && icon_s.role != .None && icon_s.role != .Dnd_Icon {
+			wl.post_error(obj, u32(wl.Wl_Data_Device_Error.role), "drag icon surface already has a role")
+			return
+		}
+		drag_start_client(obj.conn, src, origin == nil ? nil : surface_from(origin), icon_s)
 	},
 	set_selection = proc(obj: ^wl.Object, source: ^wl.Object, serial: u32) {
-		set_selection(source == nil ? nil : (^Data_Source)(source.data))
+		src := source == nil ? nil : (^Data_Source)(source.data)
+		if src != nil && src.used {
+			wl.post_error(obj, u32(wl.Wl_Data_Device_Error.used_source), "source was used for a drag")
+			return
+		}
+		set_selection(src)
 	},
 	release = proc(obj: ^wl.Object) {},
 }

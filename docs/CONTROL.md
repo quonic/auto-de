@@ -23,6 +23,7 @@ recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
 - [Windows](#windows)
 - [Apps](#apps)
 - [Waits](#waits)
+- [Drag and drop](#drag-and-drop)
 - [Desktop and session](#desktop-and-session)
 - [Recording](#recording)
 - [Element ids](#element-ids)
@@ -61,6 +62,8 @@ recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
   }],
   "pointer": {"x": 640, "y": 400, "window_id": 2, "buttons": 0},
   "keyboard": {"window_id": 2, "modifiers": [], "keys_down": ""},
+  "drag": null,                      // the running drag-and-drop, see "Drag and drop"
+  "last_drop": null,                 // how the last one ended, null before the first
   "xwayland": {"display": ":2", "state": "ready", "mode": "magnified"}   // display "", state "off", mode "" without --xwayland
 }
 ```
@@ -92,7 +95,7 @@ or `1`, `2`, `3`.
 | `mouse_move` | `x`,`y` or `target` | `{x, y, window_id}`: the pointer position and the window under it (0 = desktop) |
 | `mouse_click` | `x`,`y` or `target`?, `button?`, `count?` (1 to 3; 2 double-clicks) | `{x, y, window_id}` |
 | `mouse_down`, `mouse_up` | `x`,`y` or `target`?, `button?` | `{x, y, window_id}` |
-| `mouse_drag` | `x1`, `y1`, `x2`, `y2`, `button?`, `steps?` (default 10), `duration_ms?` (default 300) | `{x, y, window_id}` after the release. The drag is paced, so apps can start a move or a selection |
+| `mouse_drag` | `x1`, `y1`, `x2`, `y2`, `button?`, `steps?` (default 10), `duration_ms?` (default 300) | `{x, y, window_id}` after the release. The drag is paced, so apps can start a move, a selection or a [drag-and-drop](#drag-and-drop) |
 | `scroll` | `x`,`y` or `target`?, `dx?`, `dy?` (whole wheel steps; `dy > 0` scrolls down, `dx > 0` right) | `{x, y, window_id}` |
 
 ## Keyboard
@@ -152,6 +155,58 @@ On timeout the reply is an error with `"timeout": true`.
 | `wait_for_idle` | `quiet_ms?` (default 500), `strict?` | `{idle_ms, blinks_ignored}`. No app has visibly changed for `quiet_ms`. Identical repaints and blinking carets do not count, unless `strict` is true |
 | `wait_for_change` | `window_id?` or `region?` | `{changed, after_ms}`. The pixels differ from when the request arrived |
 | `wait_for_stable` | `window_id?` or `region?`, `quiet_ms?` (default 500) | `{stable_ms}`. The pixels have not changed for `quiet_ms` |
+
+## Drag and drop
+
+Wayland apps drag and drop between each other (and inside one app) as on any desktop:
+`wl_data_device` version 3 with mime type and action negotiation (copy, move, ask), drag
+icons and `wl_data_offer.finish`. Drive it with the mouse: `mouse_drag`, or `mouse_down`,
+some `mouse_move` steps and `mouse_up`. A toolkit starts its drag only after the pointer has
+moved a few pixels with the button down, and it decides whether to accept while the pointer
+moves over the target, so give it steps and time. While a drag runs, the pointer belongs to it:
+the source app gets a pointer leave, and the window under the pointer gets drag events, not
+pointer events. Releasing the button drops if that window accepted a mime type and an action;
+otherwise the drag is cancelled. The drag icon is drawn at the pointer, above everything, so
+it is in screenshots.
+
+`get_state.drag` describes the running drag, `null` when there is none:
+
+```jsonc
+{"source": "wayland",                // "wayland" (an app's drag) or "automation" (drop)
+ "source_window_id": 2,              // 0 for automation
+ "mimes": ["text/plain;charset=utf-8", "text/plain"],
+ "actions": ["copy", "move"],        // what the source offers
+ "target_window_id": 3,              // window under the pointer, 0 = none
+ "accepted_mime": "text/plain",      // "" = the target has not accepted (yet)
+ "action": "copy"}                   // negotiated action, "none" until both sides agree
+```
+
+`get_state.last_drop` tells how the last drag ended, `null` before the first:
+
+```jsonc
+{"source": "wayland", "source_window_id": 2, "target_window_id": 3,
+ "mime": "text/plain", "action": "copy",
+ "result": "finished"}               // "finished": the target took the data and said so,
+                                     // "dropped": dropped, the target has not finished (yet),
+                                     // "cancelled": nobody accepted it, or the source went away
+```
+
+| Method | Parameters | Reply |
+|--------|------------|-------|
+| `drop` | `x`,`y` or `target`; one of `text`, `files` (absolute paths) or `mime` + `data`; `action?` (`copy` (default), `move`, `ask`, or a comma list such as `copy,move`), `timeout_ms?` (default 3000) | `{dropped, finished, window_id, mime, action}` |
+
+`drop` drags data from outside the desktop onto the window at the point, as a file manager or
+another app would: it enters the window there, waits until the app accepts a mime type and an
+action, drops, and waits until the app calls `finish`. `text` is offered as
+`text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING` and `TEXT`; `files` as
+`text/uri-list` (`file://` URIs, percent-encoded); `mime` + `data` as that one type. The
+pointer stays at the point afterwards. `dropped` is false when the app did not accept within
+`timeout_ms`. `finished` is false when it took the drop but did not call `finish` within
+`timeout_ms`: some apps never do when they handle a drop themselves (KWrite opens a dropped
+file but does not finish), so check the app's state too. Errors: `no window at X,Y`, a window
+whose client has no `wl_data_device`, an X11 window, `a drag is already in progress`.
+
+X11 windows take no drops and their drags do not reach Wayland windows: XDND is not bridged.
 
 ## Desktop and session
 
@@ -242,6 +297,7 @@ Key names are case-insensitive. A single character (`a`, `7`, `/`) is also a key
 | `wait_for_stable` | `wait_for_stable` | |
 | `clipboard_get` | `clipboard_get` | |
 | `clipboard_set` | `clipboard_set` | |
+| `drop` | `drop` | |
 | `start_menu` | `start_menu` | |
 | `set_scale` | `set_scale` | |
 

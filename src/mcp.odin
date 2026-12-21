@@ -25,6 +25,8 @@ set_scale changes the output scale while apps run (to test how an app handles a 
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
 instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text types any Unicode text.
+Drag-and-drop between Wayland apps works with drag (paced press, move, release); get_state.last_drop tells whether the target took it.
+drop drops text, files or other data from outside onto a window, as if dragged from a file manager.
 X11-only apps need the server started with --xwayland (get_state.xwayland.state is then not "off"); launch_app x11=true forces an app onto X11.`
 
 Tool :: struct {
@@ -44,7 +46,7 @@ TOOLS := []Tool {
 		"Capture the screen (or one window / region) as a PNG image. Returns the image plus its offset and scale (image pixels per logical pixel).",
 		`{"type":"object","properties":{"window_id":{"type":"integer","description":"Capture only this window (including its frame)"},` + REGION_PROP + `,"scale":{"type":"number","description":"Downscale factor in (0,1] of the physical image. Default: the logical size (1 / output scale; 1 at output scale 1). 1 = full physical image"},"include_cursor":{"type":"boolean","description":"Draw the mouse cursor, default false"}}}`},
 	{"get_state", "get_state",
-		"Structured description of the desktop: output size (logical) and scale, windows (id, title, app_id, pid, backend wayland/x11, frame x/y/width/height, content rect, focused/minimized/maximized), desktop UI elements with ids and bounds, pointer position, keyboard focus and modifiers. All coordinates are logical.",
+		"Structured description of the desktop: output size (logical) and scale, windows (id, title, app_id, pid, backend wayland/x11, frame x/y/width/height, content rect, focused/minimized/maximized), desktop UI elements with ids and bounds, pointer position, keyboard focus and modifiers, the running drag-and-drop (drag) and the result of the last one (last_drop). All coordinates are logical.",
 		`{"type":"object","properties":{}}`},
 	{"click", "mouse_click",
 		"Move the mouse and click. Give x/y or target. count=2 double-clicks.",
@@ -56,7 +58,7 @@ TOOLS := []Tool {
 		"Press or release a mouse button without moving (for custom drag sequences). action is \"down\" or \"up\".",
 		`{"type":"object","properties":{"action":{"type":"string","enum":["down","up"]},` + BUTTON_PROP + `},"required":["action"]}`},
 	{"drag", "mouse_drag",
-		"Press at (x1,y1), move smoothly to (x2,y2) over duration_ms, release. Works for moving windows by their title bar, sliders, selections.",
+		"Press at (x1,y1), move smoothly to (x2,y2) over duration_ms, release. Works for moving windows by their title bar, sliders, selections, and drag-and-drop within or between apps (check get_state.last_drop afterwards; raise steps/duration_ms if the app needs time to start its drag).",
 		`{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},` + BUTTON_PROP + `,"steps":{"type":"integer","description":"Default 10"},"duration_ms":{"type":"integer","description":"Default 300"}},"required":["x1","y1","x2","y2"]}`},
 	{"scroll", "scroll",
 		"Scroll the mouse wheel by whole steps at the pointer (or x/y / target). dy>0 scrolls down, dx>0 scrolls right.",
@@ -94,6 +96,9 @@ TOOLS := []Tool {
 	{"wait_for_stable", "wait_for_stable",
 		"Wait until the pixels of the screen, a region or a window stay unchanged for quiet_ms (default 500).",
 		`{"type":"object","properties":{"window_id":{"type":"integer"},` + REGION_PROP + `,"quiet_ms":{"type":"integer"},` + TIMEOUT_PROP + `}}`},
+	{"drop", "drop",
+		"Drop data onto a window at x/y (or target) by drag-and-drop from outside, as a file manager would: text, files (absolute paths, sent as text/uri-list) or mime + data. Waits until the app accepts and finishes. Returns dropped (false: the app refused it), finished (false: the app took the drop but never confirmed), window_id, mime and action. Wayland windows only.",
+		`{"type":"object","properties":{` + POINT_PROPS + `,"text":{"type":"string"},"files":{"type":"array","items":{"type":"string"},"description":"Absolute file paths"},"mime":{"type":"string","description":"Mime type of data, e.g. text/html"},"data":{"type":"string"},"action":{"type":"string","description":"copy (default), move, ask, or a comma list such as \"copy,move\""},"timeout_ms":{"type":"integer","description":"For accept and for finish, default 3000"}}}`},
 	{"clipboard_get", "clipboard_get", "Read the clipboard as text.", `{"type":"object","properties":{}}`},
 	{"clipboard_set", "clipboard_set", "Put text on the clipboard (paste it with press_key ctrl+v).",
 		`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`},

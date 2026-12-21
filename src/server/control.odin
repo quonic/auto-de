@@ -138,6 +138,7 @@ control_flush_all :: proc() {
 ctl_client_destroy :: proc(cc: ^Ctl_Client) {
 	jobs_client_gone(cc)
 	clipboard_client_gone(cc)
+	drop_client_gone(cc)
 	waits_client_gone(cc)
 	record_client_gone(cc)
 	loop_remove(&srv.loop, &cc.watch)

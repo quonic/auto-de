@@ -205,6 +205,70 @@ for t in PasteRead PasteStall; do
 done
 ctl clipboard_set text='hello clipboard' >/dev/null
 
+echo "test: drag-and-drop between clients (start_drag, icon, actions, finish)"
+launch_pid() { ctl launch "$1" | grep -o '"pid":[0-9]*' | cut -d: -f2; }
+win_id() { ctl get_state | python3 -I -c "import json,sys; print([w['id'] for w in json.load(sys.stdin)['windows'] if w['title']=='$1'][0])"; }
+DSRC=$(launch_pid "{\"command\":[\"$CLIENT\",\"--drag\",\"drag me\",\"--title\",\"DragSrc\",\"--size\",\"160x120\"]}")
+ctl wait_for_window title=DragSrc >/dev/null || fail "drag source window"
+DDST=$(launch_pid "{\"command\":[\"$CLIENT\",\"--drop\",\"accept\",\"--title\",\"DropDst\",\"--size\",\"160x120\"]}")
+ctl wait_for_window title=DropDst >/dev/null || fail "drop target window"
+SWIN=$(win_id DragSrc); DWIN=$(win_id DropDst)
+ctl move window_id=$SWIN x=500 y=20 >/dev/null   # content 504,43 160x120
+ctl move window_id=$DWIN x=700 y=20 >/dev/null   # content 704,43 160x120
+ctl wait_for_idle quiet_ms=200 >/dev/null
+ctl mouse_down x=540 y=80 >/dev/null
+wait_output "$DSRC" drag_start || fail "client did not start its drag"
+ctl mouse_move x=545 y=85 >/dev/null
+state_is "d['drag'] and d['drag']['source_window_id'] == $SWIN and d['drag']['target_window_id'] == $SWIN" || fail "get_state.drag over the source"
+ctl mouse_move x=780 y=100 >/dev/null
+wait_output "$DDST" 'drop_enter 76 57 text/plain;charset=utf-8,text/plain,UTF8_STRING actions=3' || fail "target got no enter with the offer"
+wait_output "$DSRC" 'drag_target text/plain;charset=utf-8' || fail "source got no target event"
+wait_output "$DSRC" 'drag_action 1' || fail "source got no copy action"
+ctl mouse_move x=781 y=101 >/dev/null
+wait_output "$DDST" 'drop_motion 77 58' || fail "target got no motion"
+state_is "d['drag']['target_window_id'] == $DWIN and d['drag']['accepted_mime'] == 'text/plain;charset=utf-8' and d['drag']['action'] == 'copy'" \
+	|| fail "get_state.drag over the target"
+# The 16x16 icon at offset (-8,-8) from the pointer, above the target window.
+ctl --out "$WORK/dnd_icon.png" screenshot '{"region":{"x":761,"y":81,"width":40,"height":40}}' >/dev/null
+if [[ ${UPDATE_GOLDEN:-} == 1 || ! -f $GOLDEN/dnd_icon.png ]]; then cp "$WORK/dnd_icon.png" "$GOLDEN/dnd_icon.png"; echo "  updated golden dnd_icon.png"
+else cmp -s "$WORK/dnd_icon.png" "$GOLDEN/dnd_icon.png" || { cp "$WORK/dnd_icon.png" /tmp/autode-dnd_icon.actual.png; fail "drag icon differs from golden"; }; fi
+ctl mouse_up >/dev/null
+wait_output "$DDST" 'drop_data text/plain;charset=utf-8 drag me' || fail "target did not get the dropped data"
+wait_output "$DSRC" drag_finished || fail "source did not get dnd_finished"
+OUT=$(ctl app_output pid=$DSRC stream=stdout)
+for expect in pointer_leave drag_drop_performed 'drag_send text/plain;charset=utf-8'; do
+	grep -q "$expect" <<< "$OUT" || fail "drag source did not get: $expect"
+done
+state_is "d['drag'] is None and d['last_drop'] == {'source': 'wayland', 'source_window_id': $SWIN, 'target_window_id': $DWIN, 'mime': 'text/plain;charset=utf-8', 'action': 'copy', 'result': 'finished'}" \
+	|| fail "get_state.last_drop after a finished drop"
+# Dropped on the desktop: nobody accepts, the source is cancelled.
+ctl mouse_drag x1=540 y1=80 x2=950 y2=450 >/dev/null
+wait_output "$DSRC" drag_cancelled || fail "a drop on the desktop must cancel the source"
+state_is "d['last_drop']['result'] == 'cancelled' and d['last_drop']['target_window_id'] == 0" || fail "last_drop after a cancelled drag"
+
+echo "test: drop (automation drag-and-drop)"
+ctl drop x=780 y=100 text='automated drop' | python3 -I -c "
+import json, sys
+r = json.load(sys.stdin)
+sys.exit(0 if (r['dropped'], r['finished'], r['window_id'], r['mime'], r['action']) == (True, True, $DWIN, 'text/plain;charset=utf-8', 'copy') else 1)" \
+	|| fail "drop text"
+wait_output "$DDST" 'drop_data text/plain;charset=utf-8 automated drop' || fail "target did not get the automation drop"
+ctl drop '{"x":780,"y":100,"files":["/tmp/a b.txt","/tmp/ü"]}' | grep -q '"mime":"text/uri-list"' || fail "drop files"
+# app_output is JSON: the client's escaped \r arrives as \\r, matched by \\\\r.
+wait_output "$DDST" 'drop_data text/uri-list file:///tmp/a%20b.txt\\\\r\\\\nfile:///tmp/%C3%BC\\\\r\\\\n' || fail "file drop as text/uri-list"
+ctl drop '{"x":780,"y":100,"mime":"application/x-autode-test","data":"raw","action":"move"}' | grep -q '"action":"move"' \
+	|| fail "drop with action move (the target takes copy and move)"
+ctl drop '{"x":780,"y":100,"mime":"application/x-other","data":"raw","timeout_ms":300}' | grep -q '"dropped":false' \
+	|| fail "a mime type the target does not accept must not drop"
+ctl drop x=540 y=80 text=x timeout_ms=300 | grep -q '"dropped":false' || fail "drop on a window that does not accept"
+OUT=$(ctl drop x=950 y=450 text=x 2>&1) && fail "drop on the desktop should fail"
+grep -q 'no window at 950,450' <<< "$OUT" || fail "drop on the desktop error: $OUT"
+OUT=$(ctl drop x=780 y=100 2>&1) && fail "drop without data should fail"
+grep -q 'one of text, files' <<< "$OUT" || fail "drop without data error: $OUT"
+state_is "d['drag'] is None and d['last_drop']['source'] == 'automation' and d['last_drop']['result'] == 'cancelled'" || fail "last_drop after drop"
+ctl close window_id=$SWIN >/dev/null
+ctl close window_id=$DWIN >/dev/null
+
 echo "test: wait_for_idle ignores blinking carets, not animations"
 ctl launch "{\"command\":[\"$CLIENT\",\"--blink\",\"150\",\"--title\",\"Blink\",\"--size\",\"120x80\"]}" >/dev/null
 ctl wait_for_window title=Blink >/dev/null || fail "blink window"

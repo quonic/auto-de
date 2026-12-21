@@ -21,6 +21,17 @@
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
 //   --copy TEXT:   own the selection with TEXT (a wl_data_source with text mime types);
 //                  prints "copy_set", "copy_send <mime>" per transfer, "copy_cancelled"
+//   --drag TEXT:   a left press starts a drag of TEXT (text mime types, actions copy and
+//                  move) with a 16x16 magenta icon offset by (-8,-8); prints "drag_start",
+//                  then the source events: "drag_target <mime|null>", "drag_action N",
+//                  "drag_send <mime>", "drag_drop_performed", "drag_finished",
+//                  "drag_cancelled". The source is destroyed after finished/cancelled.
+//   --drop accept|move|reject: drag target. Prints "drop_enter X Y <mimes,> actions=N",
+//                  "drop_motion X Y", "drop_leave", "drop_offer_action N". accept takes
+//                  the first text or text/uri-list mime with actions copy+move (prefers
+//                  copy), move prefers move, reject accepts nothing. On drop it reads the
+//                  data, prints "drop_data <mime> <text>" (escaped as paste_text), then
+//                  finishes and destroys the offer.
 //   Key presses print "key N pressed keysym 0xK" with the first keysym of the key in the
 //   last keymap received (read from the "key <NAME> { [ 0x... ] }" lines autode sends).
 //   --subsurface:  two subsurfaces (see add_subsurfaces) with input regions: none on
@@ -79,6 +90,14 @@ App :: struct {
 	scale120:   int, // preferred scale from wp_fractional_scale_v1 (0 = none yet)
 	auto_scale: bool, // --auto-scale: app.scale follows preferred_buffer_scale
 	keysyms:    map[u32]u32, // evdev code -> first keysym of the current keymap
+	dd:         ^wl.Object, // wl_data_device
+	drag_text:  string, // --drag
+	has_drag:   bool,
+	drop_mode:  string, // --drop
+	offer_mimes: [dynamic]string, // mime types of the latest wl_data_offer
+	dnd_offer:  ^wl.Object, // offer of the current drag over us
+	dnd_mime:   string, // the mime type we accepted ("" = none)
+	offer_src_actions: u32, // source_actions of the latest wl_data_offer
 }
 
 app: App
@@ -186,6 +205,9 @@ pointer_events := wl.Wl_Pointer_Events {
 	},
 	button = proc(obj: ^wl.Object, serial: u32, time: u32, button: u32, state: u32) {
 		emit("button %d %s", button, state == 1 ? "pressed" : "released")
+		if app.has_drag && button == 272 && state == 1 && app.dd != nil {
+			start_drag(serial)
+		}
 	},
 	axis = proc(obj: ^wl.Object, time: u32, axis: u32, value: wl.Fixed) {
 		emit("axis %d %d", axis, wl.fixed_to_int(value))
@@ -468,6 +490,9 @@ frame_events := wl.Wl_Callback_Events {
 data_device_events := wl.Wl_Data_Device_Events {
 	data_offer = proc(obj: ^wl.Object, id: ^wl.Object) {
 		id.handlers = &data_offer_events
+		for m in app.offer_mimes { delete(m) }
+		clear(&app.offer_mimes)
+		app.offer_src_actions = 0
 	},
 	selection = proc(obj: ^wl.Object, offer: ^wl.Object) {
 		if offer == nil || app.paste == "" {
@@ -499,16 +524,158 @@ data_device_events := wl.Wl_Data_Device_Events {
 		linux.close(fds[0])
 		emit("paste %d", len(data))
 		if app.paste == "print" {
-			b := strings.builder_make(0, len(data) + 16, context.temp_allocator)
-			for c in data {
-				switch c {
-				case '\\': strings.write_string(&b, `\\`)
-				case '\n': strings.write_string(&b, `\n`)
-				case:      strings.write_byte(&b, c)
+			emit("paste_text %s", escape_text(data[:]))
+		}
+	},
+	enter = proc(obj: ^wl.Object, serial: u32, surface: ^wl.Object, x, y: wl.Fixed, id: ^wl.Object) {
+		if app.drop_mode == "" {
+			return
+		}
+		app.dnd_offer = id
+		app.dnd_mime = ""
+		emit("drop_enter %d %d %s actions=%d", wl.fixed_to_int(x), wl.fixed_to_int(y), strings.join(app.offer_mimes[:], ",", context.temp_allocator), app.offer_src_actions)
+		if id == nil {
+			return
+		}
+		if app.drop_mode != "reject" {
+			for m in app.offer_mimes {
+				if m == "text/plain;charset=utf-8" || m == "text/uri-list" || m == "application/x-autode-test" {
+					app.dnd_mime = strings.clone(m)
+					break
 				}
 			}
-			emit("paste_text %s", strings.to_string(b))
 		}
+		wl.wl_data_offer_accept(id, serial, app.dnd_mime)
+		switch app.drop_mode {
+		case "accept": wl.wl_data_offer_set_actions(id, 3, 1)
+		case "move":   wl.wl_data_offer_set_actions(id, 3, 2)
+		case:          wl.wl_data_offer_set_actions(id, 0, 0)
+		}
+	},
+	leave = proc(obj: ^wl.Object) {
+		if app.drop_mode == "" {
+			return
+		}
+		emit("drop_leave")
+		if app.dnd_offer != nil {
+			wl.wl_data_offer_destroy(app.dnd_offer)
+			app.dnd_offer = nil
+		}
+	},
+	motion = proc(obj: ^wl.Object, time: u32, x, y: wl.Fixed) {
+		if app.drop_mode != "" {
+			emit("drop_motion %d %d", wl.fixed_to_int(x), wl.fixed_to_int(y))
+		}
+	},
+	drop = proc(obj: ^wl.Object) {
+		offer := app.dnd_offer
+		if app.drop_mode == "" || offer == nil {
+			return
+		}
+		app.dnd_offer = nil
+		fds: [2]linux.Fd
+		if linux.pipe2(&fds, {.CLOEXEC}) != .NONE {
+			emit("error pipe")
+			return
+		}
+		wl.wl_data_offer_receive(offer, app.dnd_mime, fds[1])
+		wl.connection_flush(app.conn)
+		linux.close(fds[1])
+		data := read_all(fds[0])
+		emit("drop_data %s %s", app.dnd_mime, escape_text(data))
+		wl.wl_data_offer_finish(offer)
+		wl.wl_data_offer_destroy(offer)
+	},
+}
+
+// Read a pipe to EOF (blocking: the compositor or the source writes asynchronously).
+read_all :: proc(fd: linux.Fd) -> []u8 {
+	data := make([dynamic]u8, context.temp_allocator)
+	buf: [16384]u8
+	for {
+		n, err := linux.read(fd, buf[:])
+		if err == .EINTR { continue }
+		if err != .NONE || n <= 0 { break }
+		append(&data, ..buf[:n])
+	}
+	linux.close(fd)
+	return data[:]
+}
+
+// Newline as \n, carriage return as \r, backslash as \\.
+escape_text :: proc(data: []u8) -> string {
+	b := strings.builder_make(0, len(data) + 16, context.temp_allocator)
+	for c in data {
+		switch c {
+		case '\\': strings.write_string(&b, `\\`)
+		case '\n': strings.write_string(&b, `\n`)
+		case '\r': strings.write_string(&b, `\r`)
+		case:      strings.write_byte(&b, c)
+		}
+	}
+	return strings.to_string(b)
+}
+
+// --drag: start a drag from the press with this serial.
+start_drag :: proc(serial: u32) {
+	src := wl.wl_data_device_manager_create_data_source(app.ddm)
+	src.handlers = &drag_source_events
+	for m in ([]string{"text/plain;charset=utf-8", "text/plain", "UTF8_STRING"}) {
+		wl.wl_data_source_offer(src, m)
+	}
+	wl.wl_data_source_set_actions(src, 3) // copy | move
+	icon := wl.wl_compositor_create_surface(app.compositor)
+	wl.wl_data_device_start_drag(app.dd, src, app.surface, icon, serial)
+	// Like GTK: the icon gets its buffer after start_drag gave it the role.
+	size :: 16
+	fd, _ := linux.memfd_create("autode-test-icon", {.CLOEXEC})
+	defer linux.close(fd)
+	linux.ftruncate(fd, size * size * 4)
+	ptr, _ := linux.mmap(0, size * size * 4, {.READ, .WRITE}, {.SHARED}, fd, 0)
+	px := ([^]u32)(ptr)[:size * size]
+	for i in 0 ..< size * size {
+		px[i] = 0xffff00ff
+	}
+	linux.munmap(ptr, size * size * 4)
+	pool := wl.wl_shm_create_pool(app.shm, fd, size * size * 4)
+	buf := wl.wl_shm_pool_create_buffer(pool, 0, size, size, size * 4, u32(wl.Wl_Shm_Format.argb8888))
+	wl.wl_shm_pool_destroy(pool)
+	buf.handlers = &buffer_events
+	wl.wl_surface_attach(icon, buf, 0, 0)
+	wl.wl_surface_offset(icon, -8, -8)
+	wl.wl_surface_damage_buffer(icon, 0, 0, size, size)
+	wl.wl_surface_commit(icon)
+	emit("drag_start")
+}
+
+drag_source_events := wl.Wl_Data_Source_Events {
+	target = proc(obj: ^wl.Object, mime_type: string) {
+		emit("drag_target %s", mime_type == "" ? "null" : mime_type)
+	},
+	send = proc(obj: ^wl.Object, mime_type: string, fd: linux.Fd) {
+		rest := transmute([]u8)app.drag_text
+		for len(rest) > 0 {
+			n, err := linux.write(fd, rest)
+			if err == .EINTR { continue }
+			if err != .NONE || n <= 0 { break }
+			rest = rest[n:]
+		}
+		linux.close(fd)
+		emit("drag_send %s", mime_type)
+	},
+	cancelled = proc(obj: ^wl.Object) {
+		emit("drag_cancelled")
+		wl.wl_data_source_destroy(obj)
+	},
+	dnd_drop_performed = proc(obj: ^wl.Object) {
+		emit("drag_drop_performed")
+	},
+	dnd_finished = proc(obj: ^wl.Object) {
+		emit("drag_finished")
+		wl.wl_data_source_destroy(obj)
+	},
+	action = proc(obj: ^wl.Object, dnd_action: u32) {
+		emit("drag_action %d", dnd_action)
 	},
 }
 
@@ -532,7 +699,17 @@ data_source_events := wl.Wl_Data_Source_Events {
 }
 
 data_offer_events := wl.Wl_Data_Offer_Events {
-	offer = proc(obj: ^wl.Object, mime_type: string) {},
+	offer = proc(obj: ^wl.Object, mime_type: string) {
+		append(&app.offer_mimes, strings.clone(mime_type))
+	},
+	source_actions = proc(obj: ^wl.Object, source_actions: u32) {
+		app.offer_src_actions = source_actions
+	},
+	action = proc(obj: ^wl.Object, dnd_action: u32) {
+		if app.drop_mode != "" {
+			emit("drop_offer_action %d", dnd_action)
+		}
+	},
 }
 
 buffer_events := wl.Wl_Buffer_Events {
@@ -572,6 +749,13 @@ main :: proc() {
 			i += 1
 			app.copy_text = args[i]
 			app.has_copy = true
+		case args[i] == "--drag" && i + 1 < len(args):
+			i += 1
+			app.drag_text = args[i]
+			app.has_drag = true
+		case args[i] == "--drop" && i + 1 < len(args):
+			i += 1
+			app.drop_mode = args[i]
 		case args[i] == "--scale" && i + 1 < len(args):
 			i += 1
 			app.scale, _ = strconv.parse_int(args[i])
@@ -604,9 +788,10 @@ main :: proc() {
 		os.exit(1)
 	}
 
-	if (app.paste != "" || app.has_copy) && app.ddm != nil && app.seat != nil {
+	if (app.paste != "" || app.has_copy || app.has_drag || app.drop_mode != "") && app.ddm != nil && app.seat != nil {
 		dd := wl.wl_data_device_manager_get_data_device(app.ddm, app.seat)
 		dd.handlers = &data_device_events
+		app.dd = dd
 		if app.has_copy {
 			src := wl.wl_data_device_manager_create_data_source(app.ddm)
 			src.handlers = &data_source_events
