@@ -18,8 +18,10 @@ images are **physical**: at scale 2 a full screenshot of a 640x480 session is 12
 recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
 
 A session can have several outputs (`--output`, see [Multiple outputs](USAGE.md#multiple-outputs)).
-They share one coordinate space: each output is a rectangle in it, and the primary output (the
-first, with the taskbar) starts at (0, 0). Coordinates never depend on the output a window is on.
+They share one coordinate space: each output is a rectangle in it, the layout starts at (0, 0),
+and the primary output is the first one, with the taskbar. Coordinates never depend on the output a window is on.
+Outputs can be added, removed and changed while the session runs (see
+[Output hotplug](#output-hotplug)).
 
 - [Screen and state](#screen-and-state)
 - [Mouse](#mouse)
@@ -228,10 +230,28 @@ X11 windows take no drops and their drags do not reach Wayland windows: XDND is 
 | `start_menu` | `open?` (omit to toggle) | `{open}` |
 | `set_clock` | `text`: `"HH:MM"` to freeze the clock, `""` for the real time | *ok* |
 | `set_scale` | `scale`: the output scale, a number from 1 to 4 (rounded to 1/120, like `--scale`) | `{scale, physical_width, physical_height}`. Changes the scale of the running session: apps get the new `wl_output` mode and scale, `preferred_buffer_scale` and `preferred_scale`, and redraw. Window positions and sizes and all coordinates stay the same (logical); screenshots get the new physical size. The current scale is a no-op. Error `cannot change scale while recording` while a recording runs, and `cannot change scale in X native mode` with `--xwayland-native` |
+| `output_add` | `width`, `height` (logical, 320x240 to 8192x8192), `x?`, `y?` (together; default: right of the rightmost output, top-aligned with it), `scale?` (must equal the other outputs' scale for now) | The new output, as in `get_state.outputs`. Its `wl_output` global is announced to every client; Xwayland adds a RandR monitor. The name is the next free number (`AUTODE-3` after `AUTODE-2`, also when `AUTODE-2` was removed: names are not reused). See [Output hotplug](#output-hotplug) |
+| `output_remove` | `output` | *ok*. Windows on the output move to the primary output, surfaces get `wl_surface.leave`, and clients get `wl_registry.global_remove`. Error `cannot remove the primary output` |
+| `output_configure` | `output`, `width?`, `height?`, `x?`, `y?` | The output, as in `get_state.outputs`. A new size and/or position: clients get the `wl_output` geometry and mode and the `zxdg_output_v1` position again. Fullscreen and maximized windows on the output fill it again; other windows move with it and are clamped to it |
 | `clipboard_get` | none | `{text, mime}`. Both are `null` when the clipboard is empty. With `--xwayland` it also reads the X `CLIPBOARD` when an X app owns it |
 | `clipboard_set` | `text` | *ok*. Paste it with `key combo=ctrl+v`. With `--xwayland`, X apps can paste it too |
 | `ping` | none | `"pong"` |
 | `quit` | none | *ok*. Then the session exits |
+
+### Output hotplug
+
+`output_add`, `output_remove` and `output_configure` change the layout of a running session.
+Each change keeps the layout rules of `--output` (no overlaps, no negative positions, the
+layout starts at x 0 and y 0) and is refused with the rule it breaks, for example
+`AUTODE-3 overlaps AUTODE-1` or `the layout must start at x 0 and y 0`. All three are refused
+while a recording runs (`cannot change outputs while recording`) and with `--nested`
+(`cannot change outputs with --nested yet`).
+
+A window on a removed output moves to the primary output: at the same position relative to
+the output's top-left corner, clamped to the primary's work area so the title bar stays
+visible. A fullscreen window becomes fullscreen on the primary output, and a maximized window
+is maximized there; their restore rectangles move along. A pointer that is left outside every
+output moves to the nearest point of the nearest output.
 
 ## Recording
 
@@ -240,8 +260,8 @@ X11 windows take no drops and their drags do not reach Wayland windows: XDND is 
 | `record_start` | `path` (`.mp4`, `.webm`, `.mkv`, `.mov` through ffmpeg, or `.y4m` without it), `fps?` (default 30), `window_id?` (follow one window), `region?` or `output?`, `include_cursor?` (default true) | `{path, fps, x, y, width, height, scale}`. `x`, `y`: logical position. `width`, `height`: the frame size of the video, in physical pixels (even). `scale`: video pixels per logical pixel (the output scale) |
 | `record_stop` | none | `{path, frames, dropped, duration_ms}`, once the file is complete |
 
-Only one recording runs at a time. `set_scale` is refused while a recording runs, because the
-frame size of the video cannot change.
+Only one recording runs at a time. `set_scale` and the output hotplug methods are refused while
+a recording runs, because the frame size of the video cannot change.
 
 ## Element ids
 
@@ -314,6 +334,9 @@ Key names are case-insensitive. A single character (`a`, `7`, `/`) is also a key
 | `drop` | `drop` | |
 | `start_menu` | `start_menu` | |
 | `set_scale` | `set_scale` | |
+| `add_output` | `output_add` | No `scale` (every output has the same scale for now) |
+| `remove_output` | `output_remove` | |
+| `configure_output` | `output_configure` | |
 
 Only the control socket has `key_down`, `key_up`, `release_all`, `set_clock`, `record_start`,
 `record_stop`, `ping` and `quit`.

@@ -220,6 +220,21 @@ output_layout_rules :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "AUTODE-2: position must not be negative")
 	_, _, err = server.output_layout({S{w = 640, h = 480, scale120 = 240}, S{w = 320, h = 240}}, 120)
 	testing.expect_value(t, err, "mixed output scales not supported yet")
+	// The hotplug check uses the outputs' real names (AUTODE-3 after AUTODE-2 was removed).
+	err = server.output_rules({{0, 0, 640, 480}, {200, 0, 320, 240}}, {120, 120}, {"AUTODE-1", "AUTODE-3"})
+	testing.expect_value(t, err, "AUTODE-3 overlaps AUTODE-1")
+	err = server.output_rules({{0, 240, 640, 480}}, {120}, {"AUTODE-1"}) // the output on top was removed
+	testing.expect_value(t, err, "the layout must start at x 0 and y 0")
+	many: [server.MAX_OUTPUTS + 1]render.Rect
+	many_scales: [server.MAX_OUTPUTS + 1]int
+	many_names: [server.MAX_OUTPUTS + 1]string
+	for i in 0 ..< len(many) {
+		many[i] = {i * 320, 0, 320, 240}
+		many_scales[i] = 120
+		many_names[i] = "X"
+	}
+	err = server.output_rules(many[:], many_scales[:], many_names[:])
+	testing.expect_value(t, err, "at most 16 outputs")
 
 	spec, serr := server.parse_output_spec("1280x1024@1.5+640+0")
 	testing.expect_value(t, serr, "")

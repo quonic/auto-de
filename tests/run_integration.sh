@@ -647,6 +647,65 @@ ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status (two outputs)"
 SERVER_PID=
 
+echo "test: output hotplug (output_add, output_remove, output_configure)"
+"$AUTODE" run --size 640x480 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+HA=$(launch_pid "{\"command\":[\"$CLIENT\",\"--title\",\"HotA\"]}")
+ctl wait_for_window title=HotA match=exact >/dev/null || fail "HotA window"
+wait_output "$HA" 'output_done AUTODE-1 0 0' || fail "HotA output_done AUTODE-1"
+# A new output goes right of the rightmost one; running clients bind its new global.
+ctl output_add width=320 height=240 | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['name'],r['x'],r['y'],r['width'],r['height'],r['primary'])==('AUTODE-2',640,0,320,240,False) else 1)" \
+	|| fail "output_add reply"
+wait_output "$HA" 'output_done AUTODE-2 640 0' || fail "HotA did not bind the new output"
+state_is "[o['name'] for o in d['outputs']] == ['AUTODE-1', 'AUTODE-2'] and 'desktop.AUTODE-2' in [e['id'] for e in d['elements']]" || fail "get_state after output_add"
+for bad in "width=320 height=240 x=100 y=0:AUTODE-3 overlaps AUTODE-1" "width=32 height=24:size must be" \
+		"width=320 height=240 x=1000:give both x and y" "width=320 height=240 scale=2:mixed output scales"; do
+	OUT=$(ctl output_add ${bad%%:*} 2>&1) && fail "output_add ${bad%%:*} must fail"
+	grep -q "${bad#*:}" <<< "$OUT" || fail "output_add ${bad%%:*}: $OUT"
+done
+OUT=$(ctl output_remove output=AUTODE-1 2>&1) && fail "removing the primary must fail"
+grep -q 'cannot remove the primary output' <<< "$OUT" || fail "remove primary error: $OUT"
+OUT=$(ctl output_configure output=AUTODE-2 x=600 2>&1) && fail "overlapping output_configure must fail"
+grep -q 'AUTODE-2 overlaps AUTODE-1' <<< "$OUT" || fail "output_configure overlap error: $OUT"
+# A window opens on the new output; maximized there, it follows the output's new size
+# and position, and its restore rect moves along.
+ctl mouse_move x=700 y=100 >/dev/null
+HB=$(launch_pid "{\"command\":[\"$CLIENT\",\"--size\",\"200x150\",\"--title\",\"HotB\"]}")
+ctl wait_for_window title=HotB match=exact >/dev/null || fail "HotB window"
+wait_output "$HB" 'surface_enter AUTODE-2' || fail "HotB did not enter AUTODE-2"
+state_is "(win(2)['x'], win(2)['y'], win(2)['output']) == (656, 16, 'AUTODE-2')" || fail "HotB on the new output"
+ctl maximize window_id=2 >/dev/null
+ctl output_configure output=AUTODE-2 width=400 height=300 y=100 | grep -q '"width":400' || fail "output_configure reply"
+wait_output "$HA" 'output_done AUTODE-2 640 100' || fail "no new wl_output geometry after output_configure"
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+state_is "(win(2)['x'], win(2)['y'], win(2)['width'], win(2)['height'], win(2)['maximized']) == (640, 100, 400, 300, True)" || fail "maximized window after output_configure"
+ctl restore window_id=2 >/dev/null
+ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+state_is "(win(2)['x'], win(2)['y']) == (656, 116)" || fail "restore rect moved with the output"
+ctl mouse_move x=1000 y=350 >/dev/null
+# Removed: the window moves to the primary output at the same place relative to the
+# output's corner, surfaces leave, clients get global_remove, the pointer stays inside.
+ctl output_remove output=AUTODE-2 | grep -q '"ok":true' || fail "output_remove"
+wait_output "$HB" 'surface_leave AUTODE-2' || fail "HotB did not leave the removed output"
+wait_output "$HB" 'surface_enter AUTODE-1' || fail "HotB did not enter the primary output"
+wait_output "$HA" 'output_removed AUTODE-2' || fail "HotA did not get global_remove"
+state_is "(win(2)['x'], win(2)['y'], win(2)['output']) == (16, 16, 'AUTODE-1') and len(d['outputs']) == 1" || fail "window moved to the primary output"
+state_is "(d['pointer']['x'], d['pointer']['y']) == (639, 350)" || fail "pointer moved off the removed output"
+# Names are not reused; a removal that breaks the layout rules is refused.
+ctl output_add width=320 height=240 | grep -q '"name":"AUTODE-3"' || fail "output names reused"
+ctl output_configure output=AUTODE-1 y=240 >/dev/null || fail "move the primary below AUTODE-3's top"
+OUT=$(ctl output_remove output=AUTODE-3 2>&1) && fail "a removal that breaks the layout must fail"
+grep -q 'the layout must start at x 0 and y 0' <<< "$OUT" || fail "remove layout error: $OUT"
+ctl output_configure output=AUTODE-1 y=0 >/dev/null || fail "move the primary back"
+ctl record_start "{\"path\":\"$WORK/rec_hot.y4m\"}" >/dev/null || fail "record_start (hotplug)"
+OUT=$(ctl output_add width=320 height=240 2>&1) && fail "output_add while recording must fail"
+grep -q 'cannot change outputs while recording' <<< "$OUT" || fail "output_add while recording: $OUT"
+ctl record_stop >/dev/null
+ctl quit >/dev/null
+wait "$SERVER_PID" || fail "server exit status (output hotplug)"
+SERVER_PID=
+
 # X handshake on display :$1; prints the setup status (1 = accepted), or EOF/TIMEOUT.
 x_hello() {
 	python3 -I - "$1" "${2:-fs}" <<'PY'
@@ -1166,6 +1225,18 @@ PY
 	ctl wait_for_window title=XMonF match=exact timeout_ms=5000 >/dev/null || fail "XMonF window"
 	ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
 	state_is "(win(3)['x'], win(3)['y'], win(3)['width'], win(3)['height'], win(3)['fullscreen'], win(3)['output']) == (640, 0, 320, 240, True, 'AUTODE-2')" || fail "X fullscreen on the output with the pointer"
+	# Hotplug: Xwayland adds a RandR monitor for a new output; a removed output's X
+	# windows move to the primary output.
+	ctl output_add width=400 height=300 >/dev/null || fail "output_add (Xwayland)"
+	XR2=$(launch_pid '{"command":["./build/x11_client","--randr","--title","XMon3"],"x11":true}')
+	ctl wait_for_window title=XMon3 match=exact timeout_ms=5000 >/dev/null || fail "XMon3 window"
+	for expect in 'screen 1360 480' 'monitor AUTODE-3 960 0 400 300'; do
+		wait_output "$XR2" "$expect" || fail "x11_client --randr after output_add: $expect"
+	done
+	ctl output_remove output=AUTODE-2 >/dev/null || fail "output_remove (Xwayland)"
+	ctl wait_for_idle quiet_ms=200 timeout_ms=5000 >/dev/null
+	state_is "(win(2)['x'], win(2)['y'], win(2)['output']) == (16, 16, 'AUTODE-1')" || fail "X window moved off the removed output"
+	state_is "(win(3)['x'], win(3)['y'], win(3)['width'], win(3)['height'], win(3)['fullscreen']) == (0, 0, 640, 480, True)" || fail "X fullscreen window moved to the primary output"
 	ctl quit >/dev/null
 	wait "$SERVER_PID" || fail "server exit status (Xwayland with two outputs)"
 	SERVER_PID=

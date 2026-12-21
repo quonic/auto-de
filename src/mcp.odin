@@ -30,6 +30,8 @@ drop drops text, files or other data from outside onto a window, as if dragged f
 A session can have several outputs (monitors) side by side in one coordinate space: get_state.outputs lists them (name AUTODE-1 ..., x, y,
 width, height, scale; the first is the primary, with the taskbar) and each window's output. New windows open on the output under the pointer.
 A screenshot of the whole desktop covers every output (black where there is none); pass output="AUTODE-2" for one output.
+add_output, remove_output and configure_output plug, unplug and change outputs while apps run (to test how an app handles a monitor
+that appears, goes away or changes); windows on a removed output move to the primary one.
 X11-only apps need the server started with --xwayland (get_state.xwayland.state is then not "off"); launch_app x11=true forces an app onto X11.`
 
 Tool :: struct {
@@ -108,6 +110,15 @@ TOOLS := []Tool {
 		`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`},
 	{"start_menu", "start_menu", "Open or close the Start menu (open omitted = toggle).",
 		`{"type":"object","properties":{"open":{"type":"boolean"}}}`},
+	{"add_output", "output_add",
+		"Plug in a new output (monitor) of width x height logical pixels. Without x/y it goes right of the rightmost output, top-aligned. Running apps see the new monitor. Outputs must not overlap and the layout must start at 0,0. Fails while a recording runs. Returns the output (name, x, y, width, height, scale).",
+		`{"type":"object","properties":{"width":{"type":"integer","minimum":320,"maximum":8192},"height":{"type":"integer","minimum":240,"maximum":8192},"x":{"type":"integer","description":"Logical position; give x and y together"},"y":{"type":"integer"}},"required":["width","height"]}`},
+	{"remove_output", "output_remove",
+		"Unplug an output. Its windows move to the primary output (same place relative to the output's corner, kept inside; maximized and fullscreen windows stay so). The primary output cannot be removed. Fails while a recording runs.",
+		`{"type":"object","properties":{"output":{"type":"string","description":"Output name from get_state.outputs"}},"required":["output"]}`},
+	{"configure_output", "output_configure",
+		"Change an output's size and/or position (logical pixels). Apps get the new mode; maximized and fullscreen windows on it fill it again, other windows move with it and stay inside. Fails while a recording runs. Returns the output.",
+		`{"type":"object","properties":{"output":{"type":"string","description":"Output name from get_state.outputs"},"width":{"type":"integer","minimum":320,"maximum":8192},"height":{"type":"integer","minimum":240,"maximum":8192},"x":{"type":"integer"},"y":{"type":"integer"}},"required":["output"]}`},
 	{"set_scale", "set_scale",
 		"Change the output scale (HiDPI) of the running session, e.g. 2 or 1.5. Apps get the new scale and redraw. Window positions, sizes and all coordinates stay logical (unchanged). Fails while a recording runs. Returns the new scale and the physical size.",
 		`{"type":"object","properties":{"scale":{"type":"number","minimum":1,"maximum":4,"description":"1 to 4, rounded to 1/120"}},"required":["scale"]}`},

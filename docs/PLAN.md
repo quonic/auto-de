@@ -95,7 +95,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 - xdg-shell: wm_base ping/pong, toplevel configure/ack, min/max size, maximize/minimize/fullscreen requests, popups with a simplified positioner (anchor/gravity plus flip/slide constraint adjustment inside the output), popup grabs.
 - xdg-decoration: prefer server-side, so we draw Win95-style frames. Apps with their own decorations (GTK) still get a taskbar entry, focus, and a thin focus frame.
 - wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop between Wayland apps (version 3: actions, icons, finish) and `drop` from automation (`dnd.odin`).
-- Output: fixed-size wl_outputs, 60 Hz. Scale 1 to 4, integer or fractional (Milestone 10). One output today; several in a fixed layout, with a scale per output, in Milestone 11.
+- Output: one or more wl_outputs in one logical space, 60 Hz, added, removed and changed from the control API (Milestone 11). Scale 1 to 4, integer or fractional (Milestone 10), the same for every output until 11.6.
 
 **Input**
 - No libinput. All input is either injected by automation or forwarded from the host (nested mode).
@@ -1187,22 +1187,49 @@ Notes on what was built:
 
 #### 11.3 Output hotplug
 
-- [ ] `output_add{size, scale?, x?, y?}` → `{name}`. No position: right of the rightmost output,
-      top-aligned. The new `wl_output` global is announced to every client
-      (`wl_registry.global`); Xwayland gets it like any client.
-- [ ] `output_remove{output}`: windows move to the primary output (see above), surfaces get
+- [x] `output_add{width, height, scale?, x?, y?}` → the output (as in `get_state.outputs`). No
+      position: right of the rightmost output, top-aligned. The new `wl_output` global is
+      announced to every client (`wl_registry.global`); Xwayland gets it like any client.
+- [x] `output_remove{output}`: windows move to the primary output (see above), surfaces get
       `leave`, the global is removed (`wl_registry.global_remove`), and requests on the bound
       `wl_output` objects are ignored until the client releases them. `cannot remove the
       primary output`.
-- [ ] `output_configure{output, size?, x?, y?}`: a new mode and/or position. `wl_output`
-      `geometry`/`mode`/`done` and `zxdg_output_v1` events are sent again; maximized and
-      fullscreen windows on the output get a new configure; other windows are clamped to it.
-- [ ] Layout rules are checked for every change; a change that breaks them is refused with
+- [x] `output_configure{output, width?, height?, x?, y?}`: a new mode and/or position.
+      `wl_output` `geometry`/`mode`/`done` and `zxdg_output_v1` events are sent again;
+      maximized and fullscreen windows on the output get a new configure; other windows are
+      clamped to it.
+- [x] Layout rules are checked for every change; a change that breaks them is refused with
       the reason. All three are refused while a recording runs.
-- [ ] MCP tools `output_add`, `output_remove`, `output_configure`. CONTROL.md, USAGE.md.
-- [ ] Tests: add an output and open a window on it, remove it and the window is on the primary
+- [x] MCP tools `add_output`, `remove_output`, `configure_output`. CONTROL.md, USAGE.md.
+- [x] Tests: add an output and open a window on it, remove it and the window is on the primary
       output with `leave`/`enter`; a client that binds the new output; resize an output with a
       maximized window on it; `x11_client` sees the RandR change.
+
+Notes on what was built:
+
+- The size is `width` and `height` (integers, like `resize`), not a `size` string: simpler for
+  JSON and the MCP schema. `scale` is accepted but must equal the other outputs' scale until
+  11.6, so the MCP tool leaves it out for now.
+- `srv.registries` holds every client's `wl_registry`, for `announce_global` and
+  `remove_global`. Globals are never taken out of `srv.globals`, so global names are not
+  reused. A removed global stays bindable: a client that binds it before it reads
+  `global_remove` gets an inert `wl_output` (no data, no events) instead of a protocol error.
+  `output_detach` also leaves the output's bound `wl_output` and `zxdg_output_v1` objects
+  without data; `get_xdg_output` on such a `wl_output` makes an inert `zxdg_output_v1`.
+- Output names come from a counter (`output_number`), so they are not reused. Output slots
+  (the `Output_Set` bit) are reused; a surface leaves the removed output (and loses its bit)
+  before the output is dropped.
+- `output_rules` is the layout check shared by `output_layout` (startup) and the hotplug
+  methods (`output_check` builds the layout as it would be after the change). A removal can
+  break the rules too: with the primary at y 240 and the only output at y 0 removed, the
+  layout no longer starts at y 0, and the removal is refused.
+- `window_move_from(w, old_rect, o)` is the common path of `move` with `output`,
+  `output_remove` (to the primary) and `output_configure` (the same output, with its old
+  rect). A fullscreen window's `fs_restore` moves along like the maximize restore rect.
+- `output_send_change` now sends `wl_output.geometry` too (the position can change).
+- Refused with `--nested` until 11.4 gives each output its own host window.
+- Not done here: restore rects of windows on *other* outputs that point into a removed output
+  are not moved (such a window restores to where the output was).
 
 #### 11.4 Nested views: one host window per output, resize, control strip
 

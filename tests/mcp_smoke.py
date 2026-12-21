@@ -147,6 +147,18 @@ assert win["output"] == "AUTODE-1", win
 w = text(tool("move_window", window_id=win["id"], output="AUTODE-2"))
 assert (w["x"], w["output"]) == (656, "AUTODE-2"), w
 print("ok: two outputs (get_state.outputs, output screenshot, move_window output)")
+o = text(tool("add_output", width=400, height=300))
+assert (o["name"], o["x"], o["y"], o["width"]) == ("AUTODE-3", 960, 0, 400), o
+o = text(tool("configure_output", output="AUTODE-3", y=100))
+assert (o["x"], o["y"]) == (960, 100), o
+err = rpc("tools/call", {"name": "remove_output", "arguments": {"output": "AUTODE-1"}})
+assert err["isError"] and "cannot remove the primary output" in err["content"][0]["text"], err
+tool("remove_output", output="AUTODE-2")
+st = text(tool("get_state"))
+assert [o["name"] for o in st["outputs"]] == ["AUTODE-1", "AUTODE-3"], st["outputs"]
+w = next(x for x in st["windows"] if x["id"] == win["id"])
+assert (w["x"], w["output"]) == (16, "AUTODE-1"), w
+print("ok: add_output, configure_output, remove_output (window moved to the primary)")
 proc.stdin.close()
 proc.wait(timeout=5)
 
