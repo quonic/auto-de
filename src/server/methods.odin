@@ -22,6 +22,7 @@ register_methods :: proc() {
 	register_method("set_scale", method_set_scale)
 	register_input_methods()
 	register_window_methods()
+	register_output_methods()
 	register_wait_methods()
 	register_record_methods()
 	register_dnd_methods()
@@ -155,11 +156,7 @@ method_get_state :: proc(req: ^Request) {
 	}
 	outs := make([]Output_Info, len(srv.outputs), context.temp_allocator)
 	for o, i in srv.outputs {
-		outs[i] = {
-			name = o.name, x = o.rect.x, y = o.rect.y, width = o.rect.w, height = o.rect.h,
-			scale = scale_f64(o.scale120), physical_width = o.phys_w, physical_height = o.phys_h,
-			primary = i == 0,
-		}
+		outs[i] = output_info(o)
 	}
 	st.outputs = outs
 	po := primary_output()

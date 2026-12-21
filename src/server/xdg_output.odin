@@ -19,6 +19,9 @@ xdg_output_manager_requests := wl.Zxdg_Output_Manager_V1_Requests {
 	get_xdg_output = proc(obj: ^wl.Object, id: ^wl.Object, output: ^wl.Object) {
 		o := output_of(output)
 		id.handlers = &xdg_output_requests
+		if o == nil {
+			return // a wl_output of a removed output: inert, no events
+		}
 		id.data = output
 		id.on_destroy = proc(obj: ^wl.Object) {
 			for o in srv.outputs {

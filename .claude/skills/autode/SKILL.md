@@ -47,7 +47,10 @@ cat "$XDG_RUNTIME_DIR/out"   # AUTODE_READY display=autode-0 control=/tmp/ade.XX
   `--scale N` runs a HiDPI screen (see section 7). `--output WxH` (repeated) gives several
   monitors side by side: `get_state.outputs` lists them, a new window opens on the output with
   the pointer, `move window_id=N output=AUTODE-2` moves a window there, and `screenshot
-  output=AUTODE-2` captures one output (the default captures all of them).
+  output=AUTODE-2` captures one output (the default captures all of them). `output_add
+  width=W height=H`, `output_configure output=NAME ...` and `output_remove output=NAME` (MCP
+  `add_output`, `configure_output`, `remove_output`) plug monitors in and out while apps run;
+  the windows of a removed output move to the primary one.
 - When you are done, run `autode ctl quit`. Always stop a session that you started.
 
 ## 2. The core loop

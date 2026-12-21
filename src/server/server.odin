@@ -32,6 +32,7 @@ Global :: struct {
 	bind:    proc(client: ^Client, obj: ^wl.Object),
 	visible: proc(client: ^Client) -> bool, // nil = every client sees it
 	data:    rawptr, // given to the bound object as its data (a wl_output's Output)
+	removed: bool,   // withdrawn (remove_global); a late bind gets an inert object
 }
 
 Client :: struct {
@@ -54,7 +55,8 @@ Server :: struct {
 	frame_watch:    Watch,
 	frame_armed:    bool,
 	clients:        [dynamic]^Client,
-	globals:        [dynamic]Global,
+	globals:        [dynamic]Global, // never shrinks, so global names are not reused
+	registries:     [dynamic]^wl.Object, // every client's wl_registry (new and removed globals)
 	debug:          bool,
 
 	outputs:        [dynamic]^Output, // the first is the primary output; see output.odin
@@ -419,14 +421,37 @@ add_global :: proc(iface: ^wl.Interface, version: u32, bind: proc(client: ^Clien
 }
 
 global_visible :: proc(g: Global, client: ^Client) -> bool {
-	return g.visible == nil || g.visible(client)
+	return !g.removed && (g.visible == nil || g.visible(client))
+}
+
+// A global added while the session runs (output_add): announce it to every registry.
+announce_global :: proc(name: u32) {
+	g := srv.globals[name - 1]
+	for r in srv.registries {
+		if global_visible(g, client_of(r)) {
+			wl.wl_registry_send_global(r, g.name, g.iface.name, g.version)
+		}
+	}
+}
+
+// Withdraw a global (output_remove). A client may still bind it before it reads
+// global_remove; that bind gets an object without data (bind_output makes it inert).
+remove_global :: proc(name: u32) {
+	g := &srv.globals[name - 1]
+	for r in srv.registries {
+		if global_visible(g^, client_of(r)) {
+			wl.wl_registry_send_global_remove(r, name)
+		}
+	}
+	g.removed = true
+	g.data = nil
 }
 
 register_globals :: proc() {
 	add_global(&wl.wl_compositor_interface, 6, bind_compositor)
 	add_global(&wl.wl_shm_interface, 1, bind_shm)
 	for o in srv.outputs {
-		add_global(&wl.wl_output_interface, 4, bind_output, data = o)
+		output_add_global(o)
 	}
 	add_global(&wl.xdg_wm_base_interface, 6, bind_xdg_wm_base)
 	add_global(&wl.zxdg_decoration_manager_v1_interface, 1, bind_decoration_manager)
@@ -448,6 +473,15 @@ display_requests := wl.Wl_Display_Requests {
 	},
 	get_registry = proc(obj: ^wl.Object, registry: ^wl.Object) {
 		registry.handlers = &registry_requests
+		registry.on_destroy = proc(obj: ^wl.Object) {
+			for r, i in srv.registries {
+				if r == obj {
+					unordered_remove(&srv.registries, i)
+					return
+				}
+			}
+		}
+		append(&srv.registries, registry)
 		client := client_of(obj)
 		for g in srv.globals {
 			if !global_visible(g, client) {
@@ -461,8 +495,18 @@ display_requests := wl.Wl_Display_Requests {
 registry_requests := wl.Wl_Registry_Requests {
 	bind = proc(obj: ^wl.Object, name: u32, id: ^wl.Object) {
 		for g in srv.globals {
-			if g.name != name || !global_visible(g, client_of(obj)) {
-				continue // hidden globals get the same error as unknown ones
+			if g.name != name {
+				continue
+			}
+			if g.removed {
+				if id.iface == g.iface && id.version >= 1 && id.version <= g.version {
+					g.bind(client_of(obj), id) // inert: data is nil
+					return
+				}
+				break
+			}
+			if !global_visible(g, client_of(obj)) {
+				break // hidden globals get the same error as unknown ones
 			}
 			if id.iface != g.iface {
 				wl.post_error(obj, wl.ERROR_INVALID_OBJECT, "global %d is %s, not %s", name, g.iface.name, id.iface.name)

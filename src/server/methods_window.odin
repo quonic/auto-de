@@ -104,13 +104,24 @@ method_window_move :: proc(req: ^Request) {
 // Move a window to output o. rx, ry: the frame's position relative to the output
 // (min(int) = keep the position relative to the current output, clamped).
 window_move_to_output :: proc(w: ^Window, o: ^Output, rx, ry: int) {
+	window_move_from(w, window_output(w).rect, o, rx, ry)
+}
+
+// Move a window from the logical rect old (the output it was on, which may have changed
+// or gone: output_configure, output_remove) to output o. rx, ry as above, relative to
+// old. A fullscreen window is fullscreen on o, a maximized one maximized on o; their
+// restore rects move along. Others keep their place relative to the output's top-left
+// corner, clamped to o's work area so the title bar stays visible.
+window_move_from :: proc(w: ^Window, old: render.Rect, o: ^Output, rx, ry: int) {
 	if w.fullscreen {
+		if r := w.fs_restore; r != {} {
+			w.fs_restore = {o.rect.x + r.x - old.x, o.rect.y + r.y - old.y, r.w, r.h}
+		}
 		window_set_fullscreen(w, true, o)
 		return
 	}
 	if w.maximized {
 		// Maximize again on o; the restore rect moves along with it.
-		old := window_output(w).rect
 		r := w.restore
 		w.maximized = false
 		window_set_maximized(w, true, o)
@@ -120,7 +131,6 @@ window_move_to_output :: proc(w: ^Window, o: ^Output, rx, ry: int) {
 		return
 	}
 	f := window_frame_rect(w)
-	old := window_output(w).rect
 	x, y := rx, ry
 	wa := work_area(o)
 	if x == min(int) {

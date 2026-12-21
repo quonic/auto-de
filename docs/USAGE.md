@@ -251,6 +251,28 @@ A screenshot or recording without `window_id`, `region` or `output` covers the w
 black where no output is. `wait_for_change` and `wait_for_stable` take `output` too.
 `--nested` supports one output for now.
 
+**Plugging outputs in and out.** To test how an app handles a monitor that appears, goes away
+or changes size while it runs:
+
+```sh
+autode ctl output_add width=1280 height=1024           # AUTODE-2, right of AUTODE-1
+autode ctl output_configure output=AUTODE-2 x=0 y=1080 # move it below the primary
+autode ctl output_configure output=AUTODE-2 width=1920 height=1080
+autode ctl output_remove output=AUTODE-2               # its windows move to AUTODE-1
+```
+
+- Running apps get the new `wl_output` global (`wl_registry.global`) and, on removal,
+  `wl_surface.leave` and `wl_registry.global_remove`. X11 apps see the RandR monitors and the
+  X screen change.
+- A window on a removed output moves to the primary output, at the same place relative to the
+  output's corner (kept inside). Fullscreen and maximized windows stay fullscreen or maximized
+  there. When an output changes, its fullscreen and maximized windows fill it again and its
+  other windows move with it.
+- Names are not reused: after `AUTODE-2` is removed, the next output is `AUTODE-3`. The primary
+  output cannot be removed.
+- Every change must keep the layout rules above. The changes are refused while a recording runs
+  and with `--nested`.
+
 ## HiDPI (output scale)
 
 ```sh

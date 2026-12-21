@@ -16,7 +16,9 @@
 //                  again at the new buffer scale when it changes (set_scale)
 //   Always prints "output_mode W H", "output_scale N", "surface_enter NAME",
 //   "surface_leave NAME" (the wl_output name, AUTODE-1 ...) and "preferred_buffer_scale N"
-//   as they arrive.
+//   as they arrive. Binds every wl_output, also one announced later, prints
+//   "output_done NAME X Y" (geometry position) at each wl_output.done, and on
+//   wl_registry.global_remove of an output "output_removed NAME" (then releases it).
 //   --paste read:  receive each text selection, read it to EOF, print "paste N" (bytes)
 //   --paste print: the same, then "paste_text <text>" (newline as \n, backslash as \\)
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
@@ -104,7 +106,7 @@ App :: struct {
 	dnd_offer:  ^wl.Object, // offer of the current drag over us
 	dnd_mime:   string, // the mime type we accepted ("" = none)
 	offer_src_actions: u32, // source_actions of the latest wl_data_offer
-	outputs:    [dynamic]^wl.Object, // every wl_output (names in .data)
+	outputs:    [dynamic]^wl.Object, // every wl_output (an ^Output_Info in .data)
 	fullscreen: string, // --fullscreen
 	popup_mode: bool,   // --popup
 	ptr_x, ptr_y: int,  // last pointer position on the window surface
@@ -114,6 +116,12 @@ App :: struct {
 }
 
 app: App
+
+Output_Info :: struct {
+	global: u32,
+	name:   string,
+	x, y:   i32,
+}
 
 emit :: proc(format: string, args: ..any) {
 	fmt.printfln(format, ..args)
@@ -128,6 +136,9 @@ registry_events := wl.Wl_Registry_Events {
 		case "wl_output":
 			out := wl.wl_registry_bind(obj, name, &wl.wl_output_interface, min(version, 4))
 			out.handlers = &output_events
+			info := new(Output_Info)
+			info.global = name
+			out.data = info
 			append(&app.outputs, out)
 		case "wl_shm":
 			app.shm = wl.wl_registry_bind(obj, name, &wl.wl_shm_interface, 1)
@@ -151,6 +162,16 @@ registry_events := wl.Wl_Registry_Events {
 			app.wm_base.handlers = &wm_base_events
 		}
 	},
+	global_remove = proc(obj: ^wl.Object, name: u32) {
+		for out, i in app.outputs {
+			if (^Output_Info)(out.data).global == name {
+				emit("output_removed %s", output_name(out))
+				ordered_remove(&app.outputs, i)
+				wl.wl_output_release(out)
+				return
+			}
+		}
+	},
 }
 
 output_events := wl.Wl_Output_Events {
@@ -160,17 +181,26 @@ output_events := wl.Wl_Output_Events {
 	scale = proc(obj: ^wl.Object, factor: i32) {
 		emit("output_scale %d", factor)
 	},
+	geometry = proc(obj: ^wl.Object, x: i32, y: i32, physical_width: i32, physical_height: i32, subpixel: i32,
+		make: string, model: string, transform: i32) {
+		info := (^Output_Info)(obj.data)
+		info.x, info.y = x, y
+	},
 	name = proc(obj: ^wl.Object, name: string) {
-		n := new(string)
-		n^ = strings.clone(name)
-		obj.data = n
+		info := (^Output_Info)(obj.data)
+		delete(info.name)
+		info.name = strings.clone(name)
+	},
+	done = proc(obj: ^wl.Object) {
+		info := (^Output_Info)(obj.data)
+		emit("output_done %s %d %d", output_name(obj), info.x, info.y)
 	},
 }
 
 // The name of a wl_output (v4 name event), or "?".
 output_name :: proc(output: ^wl.Object) -> string {
-	if output != nil && output.data != nil {
-		return (^string)(output.data)^
+	if output != nil && output.data != nil && (^Output_Info)(output.data).name != "" {
+		return (^Output_Info)(output.data).name
 	}
 	return "?"
 }

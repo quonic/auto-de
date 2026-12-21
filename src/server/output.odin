@@ -5,7 +5,8 @@
 // the parts of the framebuffers that an area covers. Each output is one wl_output
 // global and has one zxdg_output_v1 per client that asks. See docs/PLAN.md, milestone 11.
 //
-// The layout is fixed at startup (--output, [output.N]); 11.3 adds hotplug.
+// The layout comes from --output / [output.N]; output_add, output_remove and
+// output_configure (methods_output.odin) change it while the session runs.
 package server
 
 import "core:fmt"
@@ -26,12 +27,18 @@ Output :: struct {
 	cascade:        int,         // the next cascade step of a new window on this output
 	binds:          [dynamic]^wl.Object, // the wl_output objects of all clients
 	xdg_outputs:    [dynamic]^wl.Object, // their zxdg_output_v1 objects (data: the wl_output, nil once destroyed)
+	global:         u32,         // the wl_output global's name (0 before output_add_global)
 }
+
+// Output names are numbered from 1 in the order the outputs are made and are not
+// reused while the session runs (AUTODE-3 stays gone after output_remove).
+output_number: int
 
 // Make an output and add it to srv.outputs. The first one is the primary output.
 output_create :: proc(rect: render.Rect, scale120: int) -> ^Output {
 	o := new(Output)
-	o.name = fmt.aprintf("AUTODE-%d", len(srv.outputs) + 1)
+	output_number += 1
+	o.name = fmt.aprintf("AUTODE-%d", output_number)
 	used: Output_Set
 	for x in srv.outputs {
 		used += {x.slot}
@@ -62,7 +69,7 @@ output_layout :: proc(specs: []Output_Spec, default_scale120: int) -> (rects: []
 	}
 	rects = make([]render.Rect, len(specs), context.temp_allocator)
 	scales = make([]int, len(specs), context.temp_allocator)
-	min_x, min_y := max(int), max(int)
+	names := make([]string, len(specs), context.temp_allocator)
 	for sp, i in specs {
 		r := render.Rect{0, 0, sp.w, sp.h}
 		if sp.has_pos {
@@ -71,28 +78,45 @@ output_layout :: proc(specs: []Output_Spec, default_scale120: int) -> (rects: []
 			p := rects[i - 1]
 			r.x, r.y = p.x + p.w, p.y
 		}
-		if r.x < 0 || r.y < 0 {
-			return nil, nil, fmt.tprintf("AUTODE-%d: position must not be negative", i + 1)
-		}
-		for q, j in rects[:i] {
-			if !render.rect_empty(render.rect_intersect(r, q)) {
-				return nil, nil, fmt.tprintf("AUTODE-%d overlaps AUTODE-%d", i + 1, j + 1)
-			}
-		}
 		rects[i] = r
 		scales[i] = sp.scale120 > 0 ? sp.scale120 : default_scale120
-		if scales[i] != scales[0] {
-			return nil, nil, "mixed output scales not supported yet"
-		}
-		min_x, min_y = min(min_x, r.x), min(min_y, r.y)
+		names[i] = fmt.tprintf("AUTODE-%d", i + 1)
 	}
-	if min_x != 0 || min_y != 0 {
-		return nil, nil, "the layout must start at x 0 and y 0"
+	if err = output_rules(rects, scales, names); err != "" {
+		return nil, nil, err
 	}
 	return rects, scales, ""
 }
 
-// Free an output that is no longer in srv.outputs (its wl_output objects are gone).
+// The rules of a layout (see output_layout), with the error for the first one it
+// breaks, or "". Checked at startup and for every hotplug change.
+output_rules :: proc(rects: []render.Rect, scales: []int, names: []string) -> string {
+	if len(rects) > MAX_OUTPUTS {
+		return fmt.tprintf("at most %d outputs", MAX_OUTPUTS)
+	}
+	min_x, min_y := max(int), max(int)
+	for r, i in rects {
+		if r.x < 0 || r.y < 0 {
+			return fmt.tprintf("%s: position must not be negative", names[i])
+		}
+		for q, j in rects[:i] {
+			if !render.rect_empty(render.rect_intersect(r, q)) {
+				return fmt.tprintf("%s overlaps %s", names[i], names[j])
+			}
+		}
+		if scales[i] != scales[0] {
+			return "mixed output scales not supported yet"
+		}
+		min_x, min_y = min(min_x, r.x), min(min_y, r.y)
+	}
+	if min_x != 0 || min_y != 0 {
+		return "the layout must start at x 0 and y 0"
+	}
+	return ""
+}
+
+// Free an output that is no longer in srv.outputs. Its wl_output and zxdg_output_v1
+// objects must not point to it any more (output_detach).
 output_destroy :: proc(o: ^Output) {
 	delete(o.name)
 	render.image_destroy(&o.fb)
@@ -109,9 +133,23 @@ primary_output :: proc() -> ^Output {
 // rect stays). The caller tells the clients (scale.odin, change_scale).
 output_set_scale :: proc(o: ^Output, scale120: int) {
 	o.scale120 = scale120
+	output_resize_fb(o)
+}
+
+// Change the logical rect of an output (output_configure): a new framebuffer when the
+// physical size changes. The caller tells the clients (output_send_change).
+output_set_rect :: proc(o: ^Output, r: render.Rect) {
+	o.rect = r
+	output_resize_fb(o)
+}
+
+@(private = "file")
+output_resize_fb :: proc(o: ^Output) {
 	pr := output_phys_rect(o)
-	o.phys_w, o.phys_h = pr.w, pr.h
-	render.image_resize(&o.fb, o.phys_w, o.phys_h)
+	if pr.w != o.phys_w || pr.h != o.phys_h {
+		o.phys_w, o.phys_h = pr.w, pr.h
+		render.image_resize(&o.fb, o.phys_w, o.phys_h)
+	}
 	o.damaged = true
 }
 
@@ -258,9 +296,34 @@ output_of :: proc(obj: ^wl.Object) -> ^Output {
 	return (^Output)(obj.data)
 }
 
+// The wl_output global of an output: at startup, or announced to every client
+// (output_add).
+output_add_global :: proc(o: ^Output) {
+	o.global = add_global(&wl.wl_output_interface, 4, bind_output, data = o)
+}
+
+// The output goes away (output_remove): withdraw its global, and leave its wl_output
+// and zxdg_output_v1 objects without data, so their requests are ignored until the
+// clients destroy them. Surfaces must have left it already.
+output_detach :: proc(o: ^Output) {
+	remove_global(o.global)
+	for b in o.binds {
+		b.data = nil
+	}
+	for xo in o.xdg_outputs {
+		xo.data = nil
+		xo.on_destroy = nil
+	}
+	clear(&o.binds)
+	clear(&o.xdg_outputs)
+}
+
 bind_output :: proc(client: ^Client, obj: ^wl.Object) {
-	o := output_of(obj) // set from the global (registry bind)
 	obj.handlers = &output_requests
+	o := output_of(obj) // set from the global (registry bind)
+	if o == nil {
+		return // the global was removed before this bind: an inert wl_output
+	}
 	obj.on_destroy = proc(obj: ^wl.Object) {
 		if o := output_of(obj); o != nil {
 			for b, i in o.binds {
@@ -273,10 +336,7 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 		}
 	}
 	append(&o.binds, obj)
-	// The size in mm is that of a 96 dpi logical screen (mm = px * 25.4 / 96): a HiDPI
-	// screen has the same size, with more pixels. The mode is physical.
-	wl.wl_output_send_geometry(obj, i32(o.rect.x), i32(o.rect.y), i32(o.rect.w * 254 / 960), i32(o.rect.h * 254 / 960),
-		i32(wl.Wl_Output_Subpixel.unknown), "AutoDE", "Virtual Display", i32(wl.Wl_Output_Transform.normal))
+	output_send_geometry(obj)
 	output_send_mode(obj, client)
 	if obj.version >= 4 {
 		wl.wl_output_send_name(obj, o.name)
@@ -291,6 +351,14 @@ bind_output :: proc(client: ^Client, obj: ^wl.Object) {
 			wl.wl_surface_send_enter(s.obj, obj)
 		}
 	}
+}
+
+// The size in mm is that of a 96 dpi logical screen (mm = px * 25.4 / 96): a HiDPI
+// screen has the same size, with more pixels. The mode is physical.
+output_send_geometry :: proc(obj: ^wl.Object) {
+	o := output_of(obj)
+	wl.wl_output_send_geometry(obj, i32(o.rect.x), i32(o.rect.y), i32(o.rect.w * 254 / 960), i32(o.rect.h * 254 / 960),
+		i32(wl.Wl_Output_Subpixel.unknown), "AutoDE", "Virtual Display", i32(wl.Wl_Output_Transform.normal))
 }
 
 // The wl_output events that depend on the scale: mode and (v2+) scale. Sent when the
@@ -314,12 +382,13 @@ output_requests := wl.Wl_Output_Requests {
 	release = proc(obj: ^wl.Object) {},
 }
 
-// Send the new state of an output to its bound wl_outputs and zxdg_output_v1s: mode
-// and scale, the xdg_output events, then one done per wl_output (from v2). A v3
+// Send the new state of an output to its bound wl_outputs and zxdg_output_v1s:
+// geometry (position), mode and scale, the xdg_output events, then one done per wl_output (from v2). A v3
 // xdg_output sends the wl_output.done itself (xdg_output_send), so that output gets
 // no second done.
 output_send_change :: proc(o: ^Output) {
 	for b in o.binds {
+		output_send_geometry(b)
 		output_send_mode(b, client_of(b))
 		done := false
 		for xo in o.xdg_outputs {
