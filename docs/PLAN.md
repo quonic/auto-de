@@ -95,7 +95,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 - xdg-shell: wm_base ping/pong, toplevel configure/ack, min/max size, maximize/minimize/fullscreen requests, popups with a simplified positioner (anchor/gravity plus flip/slide constraint adjustment inside the output), popup grabs.
 - xdg-decoration: prefer server-side, so we draw Win95-style frames. Apps with their own decorations (GTK) still get a taskbar entry, focus, and a thin focus frame.
 - wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop between Wayland apps (version 3: actions, icons, finish) and `drop` from automation (`dnd.odin`).
-- Output: one fixed-size wl_output, 60 Hz. Scale 1 to 4, integer or fractional (Milestone 10).
+- Output: fixed-size wl_outputs, 60 Hz. Scale 1 to 4, integer or fractional (Milestone 10). One output today; several in a fixed layout, with a scale per output, in Milestone 11.
 
 **Input**
 - No libinput. All input is either injected by automation or forwarded from the host (nested mode).
@@ -149,6 +149,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 
 9. **Xwayland:** X11 apps through a rootless Xwayland child process, with autode as the X11 window manager. See [Milestone 9](#milestone-9-xwayland).
 10. **HiDPI:** integer and fractional output scale, with a logical coordinate space for the WM and the control API. See [Milestone 10](#milestone-10-hidpi).
+11. **Multiple outputs:** several virtual outputs in one global logical space, hotplug, a scale per output, and nested views with one resizable host window per output. See [Milestone 11](#milestone-11-multiple-outputs).
 
 Each milestone ends with a working, testable binary. Milestones 1–4 are the critical path; 5–8 can be reordered.
 
@@ -916,4 +917,315 @@ Notes on what was built:
 - Scripts written for scale 1 (logical coordinates, element ids) work unchanged at scale 2.
 - `set_scale` changes the scale of a running session, and apps get the new scale.
 - At scale 1 the behavior and all existing goldens are unchanged.
+- `./build.sh && ./build.sh test` passes with and without Xwayland installed.
+
+## Milestone 11: Multiple outputs
+
+Goal: a session can have two or more virtual outputs in a fixed layout, each with its own size
+and, later, its own scale. Tests can check how apps place windows and popups per output, how
+they handle fullscreen on a given output, outputs that are added and removed, and windows that
+move between outputs of different scales. A user who watches a session in nested mode can
+arrange, resize and switch the views of the outputs.
+
+### How it works
+
+All outputs share one **global logical coordinate space** (the desktop), as in other Wayland
+compositors. Each output is a logical rect in it. The primary output is the first output and
+is at (0, 0) in the default layout, so scripts written for one output keep their coordinates.
+
+```
+global logical space (WM, shell layout, input, control API)
+ ┌──────────────────────┬────────────────┐
+ │ AUTODE-1 (primary)   │ AUTODE-2       │
+ │ 0,0 1920x1080 @1     │ 1920,0         │
+ │                      │ 1280x1024 @1.5 │
+ │ [Start][taskbar....] ├────────────────┘
+ └──────────────────────┘
+        │ per output: canvas with origin phys(output.x, output.y) and the output's scale
+        ▼
+ framebuffer per output ──► screenshot / recorder / wait_for_change / nested host window
+```
+
+- Every output has its own framebuffer of its physical size. The render pass draws the scene
+  once per damaged output, clipped to the output's rect, through a canvas whose origin is the
+  output's position. The canvas origin (10.1) already exists for captures, so most of the
+  render code does not change. A window that spans two outputs is drawn in both, each part at
+  that output's scale.
+- A capture (screenshot, recording, `wait_for_change`) of an area composes the parts of the
+  output framebuffers that it covers. With one output this is the crop of today.
+- Each output is one `wl_output` global (`AUTODE-1`, `AUTODE-2`, ...) and one `zxdg_output_v1`
+  with its logical position and size. Surfaces get `wl_surface.enter` and `leave` as they move
+  over outputs.
+
+### Decisions (confirmed with the user)
+
+- **Nested mode shows one host window per output** by default. The user arranges them on the
+  host desktop. Each window uses the scale of its output. `--nested=single` instead opens one
+  host window that shows one output at a time, for small host screens.
+- **Host windows are resizable.** The image is scaled to fit the window (aspect ratio kept,
+  letterboxed), and host input is mapped back to session coordinates. An output that is larger
+  than the host monitor therefore still fits.
+- **A control strip in each host window**, above the session image: zoom presets, a toggle
+  for input forwarding and, in single mode, the output switcher. It is not in the session
+  framebuffer, so screenshots and recordings never show it. No host keyboard shortcuts: in
+  interactive mode every key goes to the session.
+- **A `view` control method** (and MCP tool), so a script or agent can show the user the
+  output under test, set the zoom, or turn input forwarding on or off.
+- **Mixed DPI is in this milestone, as a late package.** First all outputs share one scale.
+  Then a package adds a scale per output, with per-surface preferred scales that change when a
+  window moves to an output of another scale.
+- **The taskbar is on the primary output only** (like Windows 98/2000). It lists the windows of
+  all outputs. Existing element ids do not change. The other outputs show only the desktop, and
+  a window maximized there uses the full output.
+
+### Design decisions (proposed in this plan)
+
+- **Layout syntax:** `--output WxH[@SCALE][+X+Y]`, repeatable; the first one is the primary.
+  `--size WxH` stays the short form for one output, and `--size` with `--output` is an error.
+  An output without a position goes to the right of the previous output, top-aligned. `--scale`
+  is the default scale of an output without `@SCALE`. The config file gets `[output.N]
+  size=, scale=, position=` sections. Rules, checked at startup with short errors: outputs do
+  not overlap, positions are ≥ 0, and the smallest x and the smallest y of the layout are 0
+  (Xwayland's X screen starts at (0, 0) and the global space has no negative coordinates).
+  Gaps between outputs are allowed.
+- **Names are fixed:** `AUTODE-1` ... `AUTODE-N` in the order given. An output added at run time
+  gets the next free number. Names are not reused while the session runs.
+- **New windows open on the output that has the pointer**, like KWin and Mutter, with one
+  cascade counter per output. The pointer starts at the center of the primary output, so a
+  script that does not move the pointer gets the placement of today. Dialogs with a parent open
+  on the parent's output.
+- **The pointer cannot get lost in a gap:** a position outside every output moves to the
+  nearest point of the nearest output (today it is clamped to the screen).
+- **The main output of a surface** is the output with the largest overlap (on a tie, the lower
+  number; no overlap: the nearest output). It decides maximize, fullscreen without an output
+  argument, popup constraints, `configure_bounds`, and (11.6) the preferred scale. Popups are
+  constrained to the main output of their parent, so a menu does not open across two outputs.
+- **`xdg_toplevel.set_fullscreen(output)` is implemented** (it is a no-op today): the window
+  covers the given output, or its main output, without decorations, above the taskbar.
+- **A capture over outputs of different scales** (11.6) is composed at the highest scale it
+  covers. The parts from outputs with a lower scale are magnified nearest-neighbour, so their
+  pixels stay unchanged, only enlarged. The reply's `scale` is that highest scale. The result
+  is deterministic and never an error. A capture of one output has that output's scale.
+- **A whole-desktop capture** covers the bounding box of the layout. Gaps and the parts beside a
+  smaller output are black. With one output this is the screenshot of today.
+- **`get_state` keeps `output`** (the primary output, unchanged) and adds `outputs`. Each window
+  gets `output` (the name of its main output).
+- **Output hotplug from the control API.** A window on a removed output moves to the primary
+  output, at the same position relative to the output's top-left corner, clamped so the title
+  bar is visible. The primary output cannot be removed. Output changes are refused while a
+  recording runs (the same rule as `set_scale`).
+- **One code path for nested input.** The host seat is always bound. The input toggle decides if
+  host input on the session image goes to the session. `--nested` starts with it off,
+  `--interactive` with it on. Clicks on the control strip always work, also in view-only mode.
+- **Host-side scaling for the fit.** The session image is a subsurface with a `wp_viewport`, so
+  the host compositor scales it. The host buffer stays the output's physical framebuffer, so a
+  resize costs no CPU. Without `wp_viewporter` and `wl_subcompositor` on the host, the windows
+  have a fixed size and no strip, as today.
+
+### Work packages
+
+Each package is one PR. 11.1 is a refactor: all goldens stay byte-identical. Each PR updates
+the docs for what it adds (CONTROL.md, USAGE.md, COMPATIBILITY.md, `TOOLS` and
+`MCP_INSTRUCTIONS` in `src/mcp.odin`, the autode skill) and passes
+`./build.sh && ./build.sh test`.
+
+```
+11.1 output model ─► 11.2 multiple outputs ─┬─► 11.3 hotplug ───────────────────────────┐
+                                            ├─► 11.4 nested views ─► 11.5 single view ──┼─► 11.7 compat + docs
+                                            └─► 11.6 mixed DPI ─────────────────────────┘
+```
+
+11.3, 11.4 and 11.6 do not depend on each other and can be done in parallel. 11.4 and 11.6
+both touch the scale of a host window: the one that lands second makes each host window
+follow its own output's scale. 11.3 and 11.4 both touch host windows for added and removed
+outputs: the same rule applies.
+
+#### 11.1 Output model (refactor)
+
+- [ ] `Output` struct (`src/server/output.odin`): name, logical rect, `scale120`, physical size,
+      framebuffer, damage flag, its bound `wl_output` objects and `zxdg_output_v1` objects.
+      `srv.outputs` becomes `[dynamic]^Output` with one output; the list of bound `wl_output`
+      objects moves into the output. `srv.width`, `srv.height`, `srv.scale120`, `srv.phys_*`
+      and `srv.fb` are removed; the code uses `primary_output()` or the output it works on.
+- [ ] The scale helpers (`phys`, `phys_rect`, `capture_canvas`, `client_buffer_scale`) take the
+      output, or the scale, instead of reading the global. `screen_rect()` becomes
+      `desktop_rect()` (the bounding box of the layout).
+- [ ] `render_frame` loops over the outputs that have damage. Damage that is a logical rect sets
+      the flag of every output it touches.
+- [ ] The capture paths compose from the output framebuffers through one helper
+      (`capture_compose(area, scale120) -> Image`). With one output this is the crop of today.
+- [ ] `bind_output`, `xdg_output_send`, `surface_enter_output`, `outputs_send_scale_change`
+      work per output. Names and events are unchanged.
+- [ ] The nested backend reads the primary output.
+
+Done when: no behavior change, all goldens are identical, and only `output.odin`, the render
+pass, the capture helper and `nested.odin` touch a framebuffer.
+
+#### 11.2 Multiple outputs, one scale
+
+- [ ] `--output WxH[@SCALE][+X+Y]` (repeatable) and `[output.N]` in the config file, with the
+      layout rules above. A `@SCALE` that is not equal to the session scale gives
+      `mixed output scales not supported yet` until 11.6. `autode mcp` passes `--output` on.
+      Usage text, USAGE.md. The ready line adds `outputs=N` when there is more than one.
+- [ ] One `wl_output` global per output: `geometry` x/y = logical position, physical size in mm
+      from the logical size, mode, scale, `name`/`description`. One `zxdg_output_v1` per output
+      with the logical position and size.
+- [ ] `wl_surface.enter`/`leave` from the overlap of a surface with each output, updated when a
+      window maps, unmaps, moves or resizes, when a popup or subsurface moves, and when the
+      cursor surface moves to another output. Replace the "once per surface" rule of 10.2.
+- [ ] Window manager: per-output cascade on the output with the pointer, dialogs on the
+      parent's output, maximize to the main output (work area above the taskbar on the
+      primary, the full output elsewhere), `configure_bounds` from the main output.
+- [ ] `xdg_toplevel.set_fullscreen(output)` and `unset_fullscreen` (fullscreen state, the
+      output's rect, no frame, stacked above the taskbar). X windows: `_NET_WM_STATE_FULLSCREEN`
+      the same way.
+- [ ] Popup constraints use the main output of the parent (`popup_compute_position`). X
+      override-redirect windows are not moved (X clients place them).
+- [ ] Pointer clamp to the nearest output. `mouse_*` and element targets keep global logical
+      coordinates.
+- [ ] Shell: the taskbar and the Start menu on the primary output. New elements
+      `desktop.AUTODE-2` ... for the other outputs (kind `Desktop`, the output's rect).
+      `desktop` stays the work area of the primary output. CONTROL.md "Element ids".
+- [ ] Control API: `get_state.outputs` (`name`, `x`, `y`, `width`, `height`, `scale`,
+      `physical_width`, `physical_height`, `primary`), `output` on each window.
+      `screenshot{output?}`, `record_start{output?}`, `wait_for_change{output?}` (a whole output;
+      not together with `region` or `window_id`). `move{window_id, output}`: the same position
+      relative to the new output's top-left corner, clamped. Unknown name: `no output AUTODE-7`.
+- [ ] Xwayland: check that rootless Xwayland makes one RandR output per `wl_output` with the
+      positions from `zxdg_output_v1`, and that its X screen is the bounding box of the layout
+      (`xrandr` in the X test client, or `x11_client --randr`). X windows map at the logical
+      positions in both outputs.
+- [ ] `tests/test_client` prints `surface_enter`/`surface_leave` with the output name.
+      `x11_client` prints its RandR outputs.
+- [ ] Integration tests with two outputs (`--output 640x480 --output 320x240`): golden of the
+      whole desktop (the black area beside the small output), a golden per output, a window
+      moved to the second output gets `leave` + `enter`, a window across both outputs gets two
+      `enter`s, a new window opens on the output with the pointer, maximize on each output,
+      a popup near the right edge of the first output flips instead of crossing, fullscreen on
+      `AUTODE-2`, `get_state.outputs`, pointer clamp across the gap, layout errors.
+
+Note: until 11.4, `--nested` with more than one output fails at startup with
+`--nested supports one output for now`.
+
+#### 11.3 Output hotplug
+
+- [ ] `output_add{size, scale?, x?, y?}` → `{name}`. No position: right of the rightmost output,
+      top-aligned. The new `wl_output` global is announced to every client
+      (`wl_registry.global`); Xwayland gets it like any client.
+- [ ] `output_remove{output}`: windows move to the primary output (see above), surfaces get
+      `leave`, the global is removed (`wl_registry.global_remove`), and requests on the bound
+      `wl_output` objects are ignored until the client releases them. `cannot remove the
+      primary output`.
+- [ ] `output_configure{output, size?, x?, y?}`: a new mode and/or position. `wl_output`
+      `geometry`/`mode`/`done` and `zxdg_output_v1` events are sent again; maximized and
+      fullscreen windows on the output get a new configure; other windows are clamped to it.
+- [ ] Layout rules are checked for every change; a change that breaks them is refused with
+      the reason. All three are refused while a recording runs.
+- [ ] MCP tools `output_add`, `output_remove`, `output_configure`. CONTROL.md, USAGE.md.
+- [ ] Tests: add an output and open a window on it, remove it and the window is on the primary
+      output with `leave`/`enter`; a client that binds the new output; resize an output with a
+      maximized window on it; `x11_client` sees the RandR change.
+
+#### 11.4 Nested views: one host window per output, resize, control strip
+
+- [ ] One host `xdg_toplevel` per output. Title `Auto DE (wayland-1, AUTODE-2)`; app_id `autode`.
+      Each host window shows one output with the buffer scale or viewport of 10.x. Closing any
+      host window ends the session (as today). With 11.3: `output_add` opens a host window,
+      `output_remove` closes it.
+- [ ] Host window structure: the toplevel surface carries the control strip and the letterbox
+      background; the session image is a subsurface with a `wp_viewport`. The image is scaled to
+      fit below the strip, aspect ratio kept, centered. The initial window size is the output's
+      logical size plus the strip.
+- [ ] Input mapping: host pointer positions on the image subsurface map to global logical
+      coordinates through the fit (`output.x + local_x * output.w / shown_w`). Events on the
+      strip surface go to the strip. Keys from any host window go to the session when the
+      input toggle is on. The automation pointer overlay is drawn in the window of the output
+      that has the pointer.
+- [ ] The host seat is always bound; the input toggle replaces the view-only rule. `--nested`
+      starts with input off, `--interactive` with input on. When input turns off, keys and
+      buttons pressed through the host are released in the session (as on host leave today).
+- [ ] Control strip (Win95 style, drawn with `src/render`): zoom buttons `100%` and `50%`
+      (they set the host window size; a tiling host can refuse), an `Input` toggle button, and
+      the output name, size and scale as text. The strip is rendered at the host surface's
+      preferred buffer scale when the host sends one.
+- [ ] `view{zoom?, input?, strip?}` method → `{mode, input, zoom, outputs}`. `no nested view` in a
+      headless session. MCP tool `view`. `get_state.view` when a nested view is open.
+- [ ] No `wp_viewporter` or `wl_subcompositor` on the host: fixed-size windows without a strip, as
+      today, and `view{zoom}` gives `host cannot scale the view`.
+- [ ] Tests: the host side needs a host compositor, so it runs a second `autode run` as the
+      host (`WAYLAND_DISPLAY` of the first session) and screenshots the host session: one host
+      window per output, the strip, the fit after a host `resize`, a click on the scaled image
+      arriving at the right session position, the input toggle. The session's own goldens
+      do not change.
+
+#### 11.5 Single view
+
+- [ ] `--nested=single` and `--interactive=single` (or `[session] view = single`): one host window
+      that shows one output at a time. The window size follows the shown output.
+- [ ] The strip gets the output switcher: `◀` / `▶` buttons and the name of the shown output.
+- [ ] `view{output}` shows that output. In per-output mode, `view{output}` gives
+      `every output has its own window` (a Wayland client cannot raise its own window without
+      an activation token).
+- [ ] When the automation pointer moves to an output that is not shown, the view does not switch
+      by itself (the user or `view` decides). The strip shows the pointer's output name.
+- [ ] Tests with the host session: switch outputs with the strip and with `view{output}`,
+      input mapping on the second output.
+
+#### 11.6 Mixed DPI (a scale per output)
+
+- [ ] `@SCALE` per output in `--output` and `[output.N] scale=`. `output_add{scale}`.
+- [ ] Per-surface scale from the main output: `wl_surface.preferred_buffer_scale` and
+      `wp_fractional_scale_v1.preferred_scale` are sent again when the main output changes
+      to one with another scale. `wl_output.scale` per output. `client_buffer_scale` takes
+      the surface.
+- [ ] A window that spans outputs: each output draws its part at its own scale from the same
+      buffer (1:1, magnified or reduced, as in 10.x).
+- [ ] Captures over mixed scales composed at the highest scale (see above). MCP screenshots
+      with `logical` stay at the logical size.
+- [ ] `set_scale{scale, output?}`: without `output`, every output; with it, one output.
+- [ ] Xwayland, magnified mode: the X screen stays logical, each output magnifies X windows at
+      its own scale (this comes from per-output rendering). X native mode needs one scale on
+      every output: `--xwayland-native` with mixed scales fails at startup, and a change that
+      makes the scales mixed is refused (`X native mode needs one scale on all outputs`).
+- [ ] Nested: each host window takes the buffer scale or viewport of its output.
+- [ ] Tests: outputs at 1 and 2, then 1 and 1.5. `test_client --scale` follows the preferred
+      scale when moved between outputs (it prints the new value and redraws); goldens of a
+      window that spans both outputs and of a whole-desktop capture; `set_scale{output}`.
+
+#### 11.7 Compatibility and docs
+
+- [ ] Compatibility matrix with two outputs, at one scale and at 1 + 1.5: GTK 3, GTK 4, a Qt 6
+      app, Chromium/Electron, Firefox, a terminal, and X apps in both X modes. Check: windows
+      open where expected, menus and popups near the edge between outputs, fullscreen on the
+      second output (a video in Firefox, F11 in Chromium), dragging a window between outputs,
+      the redraw at the new scale, and apps on an output that is removed.
+- [ ] COMPATIBILITY.md: a "Multiple outputs" section with rows and the known limitations
+      (below).
+- [ ] README (a two-output screenshot and a nested view screenshot), USAGE.md (a multi-output
+      testing workflow, the nested view and its controls), CONTROL.md, the autode skill,
+      `MCP_INSTRUCTIONS` (screenshots of the whole desktop are wide: use `output`), and remove
+      "multiple outputs" from "Planned for later" in AGENTS.md.
+
+### Known limitations to document
+
+- Outputs cannot overlap, so there is no mirroring. No rotation or transform. Every output runs
+  at 60 Hz.
+- The taskbar is on the primary output only.
+- Layout positions are ≥ 0 and the layout starts at (0, 0).
+- A capture over outputs of different scales magnifies the parts at the lower scale.
+- X native mode needs one scale on every output.
+- In single view, the user does not see the outputs that are not shown.
+- The host window's zoom presets depend on the host: a tiling host can refuse a size.
+
+### Done when
+
+- A session with two or three outputs runs the Wayland and X test clients with byte-identical
+  screenshots between runs, in headless mode.
+- Scripts written for one output (coordinates, element ids, `get_state.output`) work unchanged.
+- Windows open, maximize, go fullscreen and show popups on the right output; surfaces get the
+  right `enter`/`leave` and, at mixed scales, the right preferred scale.
+- Outputs can be added, changed and removed at run time.
+- `--nested` and `--interactive` show one resizable host window per output with the control
+  strip; `--nested=single` shows one output at a time; `view` works from scripts and MCP.
+- With one output, the behavior and all existing goldens are unchanged.
 - `./build.sh && ./build.sh test` passes with and without Xwayland installed.
