@@ -160,8 +160,10 @@ eid :: proc(format: string, args: ..any) -> string {
 	return fmt.aprintf(format, ..args, allocator = virtual.arena_allocator(&shell.arena))
 }
 
+// At the bottom of the primary output.
 taskbar_rect :: proc() -> render.Rect {
-	return {0, srv.height - TASKBAR_HEIGHT, srv.width, TASKBAR_HEIGHT}
+	r := primary_output().rect
+	return {r.x, r.y + r.h - TASKBAR_HEIGHT, r.w, TASKBAR_HEIGHT}
 }
 
 start_menu_rect :: proc() -> render.Rect {

@@ -189,7 +189,7 @@ surface_size_local :: proc(s: ^Surface) -> (int, int) {
 }
 
 // Draw a surface with its top-left at logical (x, y). It is placed at phys(x), and
-// its destination size is phys_size of its logical size: a buffer of exactly that
+// its destination size is phys(w) x phys(h) at the canvas scale: a buffer of exactly that
 // size is copied 1:1. A larger buffer (reduced on both axes, for example a scale-2
 // buffer on a 1.5 output) is area-averaged; any other is scaled nearest-neighbour.
 draw_surface :: proc(cv: render.Canvas, s: ^Surface, x, y: int) {
@@ -198,7 +198,7 @@ draw_surface :: proc(cv: render.Canvas, s: ^Surface, x, y: int) {
 	}
 	w, h := surface_size(s)
 	dx, dy := render.canvas_point(cv, x, y)
-	dw, dh := phys_size(w, h)
+	dw, dh := render.to_phys(w, cv.scale120), render.to_phys(h, cv.scale120)
 	clip := render.image_rect(cv.img)
 	if s.vp_src.w <= 0 && dw == s.texture.width && dh == s.texture.height {
 		render.blit(cv.img, &s.texture, dx, dy, clip)

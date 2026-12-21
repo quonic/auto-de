@@ -83,7 +83,7 @@ Linux only.
 | `tests/run_integration.sh`, `tests/golden/` | Scripted end-to-end tests and golden screenshots |
 | `tests/mcp_smoke.py` | Drives `autode mcp` over stdio |
 
-Important files in `src/server/`: `server.odin` (globals, clients), `scale.odin` (output scale, logical to physical helpers), `surface.odin` (surfaces,
+Important files in `src/server/`: `server.odin` (globals, clients), `output.odin` (outputs: framebuffers, wl_output, captures), `scale.odin` (scale helpers, `set_scale`), `surface.odin` (surfaces,
 wl_shm), `xdg.odin` (xdg-shell), `wm.odin` (window management, compositing), `shell.odin`
 (taskbar, Start menu, decorations, element ids), `seat.odin` + `keys.odin` (input),
 `control.odin` (socket, `param_*` helpers, `reply*`), `methods*.odin` (control methods),

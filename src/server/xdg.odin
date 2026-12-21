@@ -546,7 +546,8 @@ popup_compute_position :: proc(p: ^Popup) {
 	r := positioner_place(pos, pos.anchor, pos.gravity)
 	// Constrain to the output, in parent-relative coordinates.
 	ox, oy, _ := xdg_origin(p.parent)
-	bounds := render.Rect{-ox, -oy, srv.width, srv.height}
+	po := primary_output().rect
+	bounds := render.Rect{po.x - ox, po.y - oy, po.w, po.h}
 	out_x := r.x < bounds.x || r.x + r.w > bounds.x + bounds.w
 	out_y := r.y < bounds.y || r.y + r.h > bounds.y + bounds.h
 	if out_x && pos.constraint & CONSTRAINT_FLIP_X != 0 {

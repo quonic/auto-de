@@ -7,10 +7,8 @@
 // wl_output.done instead. See docs/PLAN.md, milestone 10, package 10.3.
 package server
 
+import "autode:render"
 import wl "autode:wl"
-
-// The xdg_output objects of all clients, so a scale change (10.5) can send them again.
-xdg_outputs: [dynamic]^wl.Object
 
 bind_xdg_output_manager :: proc(client: ^Client, obj: ^wl.Object) {
 	obj.handlers = &xdg_output_manager_requests
@@ -19,18 +17,21 @@ bind_xdg_output_manager :: proc(client: ^Client, obj: ^wl.Object) {
 xdg_output_manager_requests := wl.Zxdg_Output_Manager_V1_Requests {
 	destroy = proc(obj: ^wl.Object) {},
 	get_xdg_output = proc(obj: ^wl.Object, id: ^wl.Object, output: ^wl.Object) {
+		o := output_of(output)
 		id.handlers = &xdg_output_requests
 		id.data = output
 		id.on_destroy = proc(obj: ^wl.Object) {
-			for o, i in xdg_outputs {
-				if o == obj {
-					unordered_remove(&xdg_outputs, i)
-					break
+			for o in srv.outputs {
+				for xo, i in o.xdg_outputs {
+					if xo == obj {
+						unordered_remove(&o.xdg_outputs, i)
+						return
+					}
 				}
 			}
 		}
-		append(&xdg_outputs, id)
-		xdg_output_send(id)
+		append(&o.xdg_outputs, id)
+		xdg_output_send(o, id)
 	},
 }
 
@@ -38,25 +39,26 @@ xdg_output_requests := wl.Zxdg_Output_V1_Requests {
 	destroy = proc(obj: ^wl.Object) {},
 }
 
-// Logical size of the output as a client sees it. The same for every client,
-// Xwayland included (its X screen is logical, X apps are magnified), except in X
-// native mode: Xwayland sizes its X screen from this, so it gets the physical size.
-xdg_output_logical_size :: proc(client: ^Client) -> (int, int) {
+// Logical position and size of an output as a client sees it. The same for every
+// client, Xwayland included (its X screen is logical, X apps are magnified), except in
+// X native mode: Xwayland sizes its X screen from this, so it gets physical values.
+xdg_output_logical_rect :: proc(o: ^Output, client: ^Client) -> render.Rect {
+	r := o.rect
 	if client != nil && client.is_xwayland {
-		return x_screen_size()
+		return {x_from_logical(r.x), x_from_logical(r.y), x_from_logical(r.w), x_from_logical(r.h)}
 	}
-	return srv.width, srv.height
+	return r
 }
 
-// Send the state of the output to one xdg_output, then the done event of its
+// Send the state of an output to one xdg_output, then the done event of its
 // version: xdg_output.done up to v2, wl_output.done from v3 (wl_output v1 has no
 // done event, so such a client gets none).
-xdg_output_send :: proc(xo: ^wl.Object) {
-	w, h := xdg_output_logical_size(client_of(xo))
-	wl.zxdg_output_v1_send_logical_position(xo, 0, 0)
-	wl.zxdg_output_v1_send_logical_size(xo, i32(w), i32(h))
+xdg_output_send :: proc(o: ^Output, xo: ^wl.Object) {
+	r := xdg_output_logical_rect(o, client_of(xo))
+	wl.zxdg_output_v1_send_logical_position(xo, i32(r.x), i32(r.y))
+	wl.zxdg_output_v1_send_logical_size(xo, i32(r.w), i32(r.h))
 	// The same name and description as wl_output (bind_output).
-	wl.zxdg_output_v1_send_name(xo, "AUTODE-1")
+	wl.zxdg_output_v1_send_name(xo, o.name)
 	wl.zxdg_output_v1_send_description(xo, "Auto DE virtual output")
 	output := (^wl.Object)(xo.data)
 	if xo.version < 3 {
@@ -67,8 +69,8 @@ xdg_output_send :: proc(xo: ^wl.Object) {
 }
 
 // A wl_output was destroyed: its xdg_outputs stay valid, but must not use it.
-xdg_output_forget_output :: proc(output: ^wl.Object) {
-	for xo in xdg_outputs {
+xdg_output_forget_output :: proc(o: ^Output, output: ^wl.Object) {
+	for xo in o.xdg_outputs {
 		if xo.data == output {
 			xo.data = nil
 		}

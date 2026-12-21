@@ -55,12 +55,8 @@ Server :: struct {
 	globals:        [dynamic]Global,
 	debug:          bool,
 
-	width, height:  int, // logical output size (--size)
-	scale120:       int, // output scale in 120ths (120 = 1); see scale.odin
-	phys_w, phys_h: int, // physical output size: the framebuffer
+	outputs:        [dynamic]^Output, // the first is the primary output; see output.odin
 	xwayland_native: bool, // X native mode (--xwayland-native); see xwm_scale.odin
-	fb:             render.Image, // phys_w x phys_h; only the render pass and capture paths use it
-	damaged:        bool,
 	frame_count:    u64,
 	last_commit_ns: i64,   // any commit
 	last_activity_ns: i64, // last commit that changed pixels meaningfully (see activity.odin)
@@ -69,7 +65,6 @@ Server :: struct {
 	surfaces:       [dynamic]^Surface,
 	windows:        [dynamic]^Window, // stacking order, bottom first
 	overlays:       [dynamic]Overlay, // popups etc., stacking order, bottom first
-	outputs:        [dynamic]^wl.Object,
 	next_window_id: u32,
 	serial:         u32,
 
@@ -94,13 +89,10 @@ log :: proc(format: string, args: ..any) {
 // ---------------------------------------------------------------------------
 
 run :: proc(opts: Options) -> int {
-	srv.width = opts.width
-	srv.height = opts.height
-	set_scale120(opts.scale120 > 0 ? opts.scale120 : render.SCALE_1)
+	output_create({0, 0, opts.width, opts.height}, opts.scale120 > 0 ? opts.scale120 : render.SCALE_1)
 	srv.debug = opts.debug
 	srv.xwayland_native = opts.xwayland_native
 	echo_app_output = !opts.quiet
-	srv.fb = render.image_make(srv.phys_w, srv.phys_h)
 
 	dir, found := os.lookup_env("XDG_RUNTIME_DIR", context.allocator)
 	if !found || dir == "" {
@@ -137,14 +129,15 @@ run :: proc(opts: Options) -> int {
 		return 1
 	}
 
-	log("display %s  control %s  output %dx%d scale %s", srv.display_name, srv.control.path, srv.width, srv.height, scale_text())
+	po := primary_output()
+	log("display %s  control %s  output %dx%d scale %s", srv.display_name, srv.control.path, po.rect.w, po.rect.h, scale_text(po.scale120))
 	// Machine-readable line for wrappers (autode mcp, test scripts).
 	ready := fmt.tprintf("AUTODE_READY display=%s control=%s", srv.display_name, srv.control.path)
 	if xwl.state != .Off {
 		ready = fmt.tprintf("%s xdisplay=%s", ready, xwl.name)
 	}
-	if srv.scale120 != render.SCALE_1 {
-		ready = fmt.tprintf("%s scale=%s", ready, scale_text())
+	if po.scale120 != render.SCALE_1 {
+		ready = fmt.tprintf("%s scale=%s", ready, scale_text(po.scale120))
 	}
 	fmt.println(ready)
 	os.flush(os.stdout)
@@ -463,60 +456,4 @@ registry_requests := wl.Wl_Registry_Requests {
 		}
 		wl.post_error(obj, wl.ERROR_INVALID_OBJECT, "invalid global %d", name)
 	},
-}
-
-// ---------------------------------------------------------------------------
-// wl_output (single fixed virtual output)
-// ---------------------------------------------------------------------------
-
-bind_output :: proc(client: ^Client, obj: ^wl.Object) {
-	obj.handlers = &output_requests
-	obj.on_destroy = proc(obj: ^wl.Object) {
-		for o, i in srv.outputs {
-			if o == obj {
-				unordered_remove(&srv.outputs, i)
-				break
-			}
-		}
-		xdg_output_forget_output(obj)
-	}
-	append(&srv.outputs, obj)
-	// The size in mm is that of a 96 dpi logical screen (mm = px * 25.4 / 96): a HiDPI
-	// screen has the same size, with more pixels. The mode is physical.
-	wl.wl_output_send_geometry(obj, 0, 0, i32(srv.width * 254 / 960), i32(srv.height * 254 / 960),
-		i32(wl.Wl_Output_Subpixel.unknown), "AutoDE", "Virtual Display", i32(wl.Wl_Output_Transform.normal))
-	output_send_mode(obj, client)
-	if obj.version >= 4 {
-		wl.wl_output_send_name(obj, "AUTODE-1")
-		wl.wl_output_send_description(obj, "Auto DE virtual output")
-	}
-	if obj.version >= 2 {
-		wl.wl_output_send_done(obj)
-	}
-	// Surfaces of this client that are on the output already enter the new output too.
-	for s in srv.surfaces {
-		if s.client == client && s.entered {
-			wl.wl_surface_send_enter(s.obj, obj)
-		}
-	}
-}
-
-// The wl_output events that depend on the scale: mode and (v2+) scale. Sent when the
-// output is bound and again by set_scale; the caller sends done.
-output_send_mode :: proc(obj: ^wl.Object, client: ^Client) {
-	// Xwayland sees a scale-1 output of the logical size (X apps are magnified), or
-	// in X native mode of the physical size, like every other client.
-	mode_w, mode_h := srv.phys_w, srv.phys_h
-	if client.is_xwayland && !xwayland_native() {
-		mode_w, mode_h = srv.width, srv.height
-	}
-	wl.wl_output_send_mode(obj, u32(wl.Wl_Output_Mode.current) | u32(wl.Wl_Output_Mode.preferred),
-		i32(mode_w), i32(mode_h), 60000)
-	if obj.version >= 2 {
-		wl.wl_output_send_scale(obj, i32(client_buffer_scale(client)))
-	}
-}
-
-output_requests := wl.Wl_Output_Requests {
-	release = proc(obj: ^wl.Object) {},
 }

@@ -136,11 +136,12 @@ method_get_state :: proc(req: ^Request) {
 		frame   = srv.frame_count,
 		windows = infos,
 	}
-	st.output.width = srv.width
-	st.output.height = srv.height
-	st.output.scale = scale_f64()
-	st.output.physical_width = srv.phys_w
-	st.output.physical_height = srv.phys_h
+	po := primary_output()
+	st.output.width = po.rect.w
+	st.output.height = po.rect.h
+	st.output.scale = scale_f64(po.scale120)
+	st.output.physical_width = po.phys_w
+	st.output.physical_height = po.phys_h
 	st.elements = element_infos()
 	st.start_menu_open = shell.start_open
 	st.clock = shell.clock_text
@@ -173,16 +174,12 @@ method_get_state :: proc(req: ^Request) {
 
 // Render now if anything changed since the last frame.
 ensure_rendered :: proc() {
-	if srv.damaged {
-		srv.damaged = false
-		render_frame()
-		srv.frame_count += 1
-	}
+	render_damaged()
 }
 
 method_screenshot :: proc(req: ^Request) {
 	ensure_rendered()
-	area := screen_rect() // logical
+	area := desktop_rect() // logical
 	if id, ok := param_int(req, "window_id"); ok {
 		w := find_window(u32(id))
 		if w == nil || !w.mapped {
@@ -201,30 +198,30 @@ method_screenshot :: proc(req: ^Request) {
 		}
 		area = {get(region, "x"), get(region, "y"), get(region, "width"), get(region, "height")}
 	}
-	area = render.rect_intersect(area, screen_rect())
-	pa := capture_rect(area)
-	if render.rect_empty(pa) {
+	area = render.rect_intersect(area, desktop_rect())
+	s120 := capture_scale120(area)
+	if render.rect_empty(render.to_phys_rect(area, s120)) {
 		reply_error(req, "screenshot area is empty")
 		return
 	}
 
-	img := render.crop(&srv.fb, pa, context.temp_allocator)
+	img, pa := capture_image(area, s120, context.temp_allocator)
 	if inc, _ := param_bool(req, "include_cursor"); inc {
-		draw_cursor(capture_canvas(&img, pa), int(seat.px), int(seat.py))
+		draw_cursor(capture_canvas(&img, pa, s120), int(seat.px), int(seat.py))
 	}
 	scale, has_scale := param_f64(req, "scale")
 	if logical, _ := param_bool(req, "logical"); logical && !has_scale {
-		scale, has_scale = 1 / scale_f64(), true
+		scale, has_scale = 1 / scale_f64(s120), true
 	}
 	if !has_scale || scale <= 0 || scale >= 1 {
 		scale = 1
-	} else if srv.scale120 == render.SCALE_1 {
+	} else if s120 == render.SCALE_1 {
 		img = render.scale_nearest(&img, scale, context.temp_allocator)
 	} else {
 		// A reduced HiDPI image: the area average keeps thin strokes readable.
 		img = render.scale_area(&img, scale, context.temp_allocator)
 	}
-	scale *= scale_f64()
+	scale *= scale_f64(s120)
 
 	data, ok := encode_png(&img)
 	if !ok {

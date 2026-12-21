@@ -74,7 +74,8 @@ nested_init :: proc(interactive: bool) -> bool {
 		return false
 	}
 
-	if err := nested_check_scale(srv.scale120); err != "" {
+	po := primary_output()
+	if err := nested_check_scale(po.scale120); err != "" {
 		log("%s", err)
 		return false
 	}
@@ -86,8 +87,8 @@ nested_init :: proc(interactive: bool) -> bool {
 	title := fmt.tprintf("Auto DE (%s%s)", srv.display_name, interactive ? ", interactive" : ", view only")
 	wl.xdg_toplevel_set_title(nested.toplevel, title)
 	wl.xdg_toplevel_set_app_id(nested.toplevel, "autode")
-	wl.xdg_toplevel_set_min_size(nested.toplevel, i32(srv.width), i32(srv.height))
-	wl.xdg_toplevel_set_max_size(nested.toplevel, i32(srv.width), i32(srv.height))
+	wl.xdg_toplevel_set_min_size(nested.toplevel, i32(po.rect.w), i32(po.rect.h))
+	wl.xdg_toplevel_set_max_size(nested.toplevel, i32(po.rect.w), i32(po.rect.h))
 	if nested.deco_mgr != nil {
 		deco := wl.zxdg_decoration_manager_v1_get_toplevel_decoration(nested.deco_mgr, nested.toplevel)
 		wl.zxdg_toplevel_decoration_v1_set_mode(deco, u32(wl.Zxdg_Toplevel_Decoration_V1_Mode.server_side))
@@ -127,14 +128,15 @@ nested_check_scale :: proc(scale120: int) -> string {
 // destination, keeps the host window at the logical size. Pending surface state:
 // applies with the next commit, together with a buffer of the new size.
 nested_set_surface_scale :: proc() {
-	if srv.scale120 % render.SCALE_1 != 0 {
+	po := primary_output()
+	if po.scale120 % render.SCALE_1 != 0 {
 		if nested.compositor.version >= 3 {
 			wl.wl_surface_set_buffer_scale(nested.surface, 1)
 		}
 		if nested.viewport == nil {
 			nested.viewport = wl.wp_viewporter_get_viewport(nested.viewporter, nested.surface)
 		}
-		wl.wp_viewport_set_destination(nested.viewport, i32(srv.width), i32(srv.height))
+		wl.wp_viewport_set_destination(nested.viewport, i32(po.rect.w), i32(po.rect.h))
 		return
 	}
 	if nested.viewport != nil {
@@ -142,7 +144,7 @@ nested_set_surface_scale :: proc() {
 		nested.viewport = nil
 	}
 	if nested.compositor.version >= 3 {
-		wl.wl_surface_set_buffer_scale(nested.surface, i32(srv.scale120 / render.SCALE_1))
+		wl.wl_surface_set_buffer_scale(nested.surface, i32(po.scale120 / render.SCALE_1))
 	}
 }
 
@@ -172,8 +174,9 @@ nested_rebuild :: proc() {
 nested_create_buffers :: proc() -> bool {
 	// The host buffers are physical; with the buffer scale or viewport (nested_init) the host
 	// window keeps the logical size.
-	stride := srv.phys_w * 4
-	one := stride * srv.phys_h
+	po := primary_output()
+	stride := po.phys_w * 4
+	one := stride * po.phys_h
 	fd, err := linux.memfd_create("autode-nested", {.CLOEXEC})
 	if err != .NONE {
 		return false
@@ -189,11 +192,11 @@ nested_create_buffers :: proc() -> bool {
 	pool := wl.wl_shm_create_pool(nested.shm, fd, i32(one * 2))
 	for i in 0 ..< 2 {
 		b := &nested.buffers[i]
-		b.obj = wl.wl_shm_pool_create_buffer(pool, i32(i * one), i32(srv.phys_w), i32(srv.phys_h), i32(stride),
+		b.obj = wl.wl_shm_pool_create_buffer(pool, i32(i * one), i32(po.phys_w), i32(po.phys_h), i32(stride),
 			u32(wl.Wl_Shm_Format.xrgb8888))
 		b.obj.data = b
 		b.obj.handlers = &nested_buffer_events
-		b.data = ([^]u32)(ptr)[i * srv.phys_w * srv.phys_h:][:srv.phys_w * srv.phys_h]
+		b.data = ([^]u32)(ptr)[i * po.phys_w * po.phys_h:][:po.phys_w * po.phys_h]
 	}
 	wl.wl_shm_pool_destroy(pool)
 	return true
@@ -227,15 +230,17 @@ nested_present :: proc() {
 		return
 	}
 	ensure_rendered()
-	copy(b.data, srv.fb.pixels)
+	po := primary_output()
+	copy(b.data, po.fb.pixels)
 	if !nested.interactive {
 		// The host cursor is elsewhere; show where automation's pointer is.
-		img := render.Image{width = srv.phys_w, height = srv.phys_h, pixels = b.data}
-		draw_cursor(render.canvas_make(&img, srv.scale120), int(seat.px), int(seat.py))
+		img := render.Image{width = po.phys_w, height = po.phys_h, pixels = b.data}
+		pr := output_phys_rect(po)
+		draw_cursor(render.canvas_make(&img, po.scale120, pr.x, pr.y), int(seat.px), int(seat.py))
 	}
 	b.busy = true
 	wl.wl_surface_attach(nested.surface, b.obj, 0, 0)
-	wl.wl_surface_damage_buffer(nested.surface, 0, 0, i32(srv.phys_w), i32(srv.phys_h))
+	wl.wl_surface_damage_buffer(nested.surface, 0, 0, i32(po.phys_w), i32(po.phys_h))
 	cb := wl.wl_surface_frame(nested.surface)
 	cb.handlers = &nested_frame_events
 	wl.wl_surface_commit(nested.surface)
@@ -325,12 +330,19 @@ nested_seat_events := wl.Wl_Seat_Events {
 	},
 }
 
+// Host pointer position (logical, in the host window of the primary output) to the
+// global logical space.
+nested_pointer_to :: proc(x, y: wl.Fixed) {
+	po := primary_output().rect
+	pointer_move_to(f64(po.x) + wl.fixed_to_f64(x), f64(po.y) + wl.fixed_to_f64(y))
+}
+
 nested_pointer_events := wl.Wl_Pointer_Events {
 	enter = proc(obj: ^wl.Object, serial: u32, surface: ^wl.Object, x, y: wl.Fixed) {
-		pointer_move_to(wl.fixed_to_f64(x), wl.fixed_to_f64(y))
+		nested_pointer_to(x, y)
 	},
 	motion = proc(obj: ^wl.Object, time: u32, x, y: wl.Fixed) {
-		pointer_move_to(wl.fixed_to_f64(x), wl.fixed_to_f64(y))
+		nested_pointer_to(x, y)
 	},
 	button = proc(obj: ^wl.Object, serial: u32, time: u32, button: u32, state: u32) {
 		pointer_button(button, state == u32(wl.Wl_Pointer_Button_State.pressed))

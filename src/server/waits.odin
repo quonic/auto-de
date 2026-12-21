@@ -171,7 +171,7 @@ method_wait_simple :: proc(req: ^Request) {
 	w.quiet_ns = i64(quiet) * 1_000_000
 	w.strict, _ = param_bool(req, "strict")
 	w.blinks_at_start = srv.blinks_ignored
-	w.region = screen_rect() // logical, converted when hashed
+	w.region = desktop_rect() // logical, converted when hashed
 	if id, ok := param_int(req, "window_id"); ok {
 		win := find_window(u32(id))
 		if win == nil {
@@ -209,16 +209,25 @@ waiter_area :: proc(w: ^Waiter) -> render.Rect {
 	return w.region
 }
 
+// Hash of the pixels of the waiter's area, output by output (each part at the
+// output's own scale), without composing an image.
 waiter_hash :: proc(w: ^Waiter) -> u64 {
-	r := capture_rect(waiter_area(w))
+	area := waiter_area(w)
 	h: u64 = 0xcbf29ce484222325
-	for y in r.y ..< r.y + r.h {
-		for p in srv.fb.pixels[y * srv.fb.width + r.x:][:r.w] {
-			h = (h ~ u64(p)) * 0x100000001b3
+	for o in srv.outputs {
+		op := output_phys_rect(o)
+		r := render.rect_intersect(render.to_phys_rect(area, o.scale120), op)
+		if render.rect_empty(r) {
+			continue
+		}
+		for y in r.y ..< r.y + r.h {
+			for p in o.fb.pixels[(y - op.y) * o.fb.width + (r.x - op.x):][:r.w] {
+				h = (h ~ u64(p)) * 0x100000001b3
+			}
 		}
 	}
 	// Include the area itself, so a moving/resizing window counts as a change.
-	h = (h ~ u64(r.x) << 48 ~ u64(r.y) << 32 ~ u64(r.w) << 16 ~ u64(r.h)) * 0x100000001b3
+	h = (h ~ u64(area.x) << 48 ~ u64(area.y) << 32 ~ u64(area.w) << 16 ~ u64(area.h)) * 0x100000001b3
 	return h
 }
 
@@ -259,7 +268,7 @@ waiter_check :: proc(w: ^Waiter, now: i64) -> (string, bool) {
 	case .Idle:
 		last := w.strict ? srv.last_commit_ns : srv.last_activity_ns
 		quiet := now - last
-		if quiet >= w.quiet_ns && !srv.damaged && len(jobs) == 0 {
+		if quiet >= w.quiet_ns && !outputs_damaged() && len(jobs) == 0 {
 			return fmt.tprintf(`{{"idle_ms":%d,"blinks_ignored":%d}}`, quiet / 1_000_000, srv.blinks_ignored - w.blinks_at_start), true
 		}
 	case .Change:

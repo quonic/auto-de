@@ -25,31 +25,31 @@ xwayland_native :: proc() -> bool {
 	return srv.xwayland_native
 }
 
+// The scale of X native mode. It needs one scale on every output (11.6 refuses mixed
+// scales in this mode), so it is the primary output's.
+x_scale120 :: proc() -> int {
+	return primary_output().scale120
+}
+
 // X coordinates are physical: native mode at a scale other than 1.
 x_physical :: proc() -> bool {
-	return srv.xwayland_native && srv.scale120 != render.SCALE_1
+	return srv.xwayland_native && x_scale120() != render.SCALE_1
 }
 
 // X coordinate (or length) of a logical one.
 x_from_logical :: proc(v: int) -> int {
-	return x_physical() ? phys(v) : v
+	return x_physical() ? render.to_phys(v, x_scale120()) : v
 }
 
 // Logical coordinate (or length) of an X one: the smallest logical value whose
 // X value is at least v (exact for values that came from x_from_logical).
 logical_from_x :: proc(v: int) -> int {
-	return x_physical() ? render.to_logical(v, srv.scale120) : v
+	return x_physical() ? render.to_logical(v, x_scale120()) : v
 }
 
 // The largest logical length whose X length is at most v (a maximum size hint).
 logical_from_x_max :: proc(v: int) -> int {
-	return x_physical() ? render.to_logical(v + 1, srv.scale120) - 1 : v
-}
-
-// Size of the output in X units: the X screen (wl_output mode and xdg_output
-// logical size of the Xwayland client).
-x_screen_size :: proc() -> (int, int) {
-	return x_from_logical(srv.width), x_from_logical(srv.height)
+	return x_physical() ? render.to_logical(v + 1, x_scale120()) - 1 : v
 }
 
 // ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ x_native_pos :: proc(s: ^Surface) -> (int, int, bool) {
 		return 0, 0, false
 	}
 	if w := xw.window; w != nil {
-		return phys(w.x), phys(w.y), w.mapped
+		return x_from_logical(w.x), x_from_logical(w.y), w.mapped
 	}
 	if xw.in_overlays {
 		return xw.x, xw.y, true // override-redirect: its own X position
@@ -80,7 +80,7 @@ x_native_pos :: proc(s: ^Surface) -> (int, int, bool) {
 // Physical coordinate of a logical screen coordinate (the pointer, which can be
 // between logical pixels).
 x_phys_point :: proc(v: f64) -> f64 {
-	return v * f64(srv.scale120) / f64(render.SCALE_1)
+	return v * f64(x_scale120()) / f64(render.SCALE_1)
 }
 
 // Surface-local (physical) coordinates of a logical screen point.
@@ -141,7 +141,7 @@ draw_surface_phys :: proc(cv: render.Canvas, s: ^Surface, dx, dy: int) {
 
 // The Xft.dpi of the output: 96 × scale, rounded.
 xft_dpi :: proc() -> int {
-	return (96 * srv.scale120 + render.SCALE_1 / 2) / render.SCALE_1
+	return (96 * x_scale120() + render.SCALE_1 / 2) / render.SCALE_1
 }
 
 // The RESOURCE_MANAGER text with Xft.dpi set to dpi: any Xft.dpi line of
