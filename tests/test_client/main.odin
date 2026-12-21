@@ -21,6 +21,8 @@
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
 //   --copy TEXT:   own the selection with TEXT (a wl_data_source with text mime types);
 //                  prints "copy_set", "copy_send <mime>" per transfer, "copy_cancelled"
+//   Key presses print "key N pressed keysym 0xK" with the first keysym of the key in the
+//   last keymap received (read from the "key <NAME> { [ 0x... ] }" lines autode sends).
 //   --subsurface:  two subsurfaces (see add_subsurfaces) with input regions: none on
 //                  "sub1", the right half of "sub2"; pointer_enter on one of them adds its name
 package test_client
@@ -76,6 +78,7 @@ App :: struct {
 	viewport:   ^wl.Object,
 	scale120:   int, // preferred scale from wp_fractional_scale_v1 (0 = none yet)
 	auto_scale: bool, // --auto-scale: app.scale follows preferred_buffer_scale
+	keysyms:    map[u32]u32, // evdev code -> first keysym of the current keymap
 }
 
 app: App
@@ -192,6 +195,7 @@ pointer_events := wl.Wl_Pointer_Events {
 keyboard_events := wl.Wl_Keyboard_Events {
 	keymap = proc(obj: ^wl.Object, format: u32, fd: linux.Fd, size: u32) {
 		emit("keymap %d %d", format, size)
+		read_keymap(fd, int(size))
 		linux.close(fd)
 	},
 	enter = proc(obj: ^wl.Object, serial: u32, surface: ^wl.Object, keys: []u8) {
@@ -201,11 +205,69 @@ keyboard_events := wl.Wl_Keyboard_Events {
 		emit("keyboard_leave")
 	},
 	key = proc(obj: ^wl.Object, serial: u32, time: u32, key: u32, state: u32) {
-		emit("key %d %s", key, state == 1 ? "pressed" : "released")
+		if sym, ok := app.keysyms[key]; ok && state == 1 {
+			emit("key %d pressed keysym 0x%x", key, sym)
+		} else {
+			emit("key %d %s", key, state == 1 ? "pressed" : "released")
+		}
 	},
 	modifiers = proc(obj: ^wl.Object, serial: u32, depressed, latched, locked, group: u32) {
 		emit("modifiers %d %d", depressed, locked)
 	},
+}
+
+// Map evdev codes to the first keysym of their key. Only understands the
+// numeric keysyms of autode's own keymap text, which is all it needs.
+read_keymap :: proc(fd: linux.Fd, size: int) {
+	clear(&app.keysyms)
+	buf := make([]u8, size, context.temp_allocator)
+	n, err := linux.pread(fd, buf, 0)
+	if err != .NONE {
+		emit("error keymap read")
+		return
+	}
+	text := string(buf[:n])
+	codes := make(map[string]u32, context.temp_allocator)
+	in_symbols := false
+	for line in strings.split_lines_iterator(&text) {
+		l := strings.trim_space(line)
+		if strings.has_prefix(l, "xkb_symbols") {
+			in_symbols = true
+		}
+		if !strings.has_prefix(l, "<") && !strings.has_prefix(l, "key <") {
+			continue
+		}
+		name_start := strings.index_byte(l, '<') + 1
+		name_end := strings.index_byte(l, '>')
+		if name_end <= name_start {
+			continue
+		}
+		name := l[name_start:name_end]
+		if !in_symbols {
+			eq := strings.index(l, "= ")
+			if eq < 0 {
+				continue
+			}
+			v, ok := strconv.parse_uint(strings.trim_right(l[eq + 2:], ";"))
+			if ok && v >= 8 {
+				codes[name] = u32(v) - 8
+			}
+			continue
+		}
+		hex := strings.index(l, "[ 0x")
+		code, known := codes[name]
+		if hex < 0 || !known {
+			continue
+		}
+		rest := l[hex + 4:]
+		end := 0
+		for end < len(rest) && strings.index_byte("0123456789abcdefABCDEF", rest[end]) >= 0 {
+			end += 1
+		}
+		if sym, ok := strconv.parse_uint(rest[:end], 16); ok {
+			app.keysyms[code] = u32(sym)
+		}
+	}
 }
 
 wm_base_events := wl.Xdg_Wm_Base_Events {

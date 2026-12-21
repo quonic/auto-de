@@ -215,19 +215,21 @@ method_type_text :: proc(req: ^Request) {
 		reply_error(req, "type_text needs \"text\"")
 		return
 	}
-	// Validate everything first so we never type half a string.
-	for r in text {
-		if _, typeable := char_to_key(r); !typeable {
-			reply_error(req, fmt.tprintf("cannot type %q with the US keymap (only ASCII is supported)", r))
-			return
-		}
+	// Plan everything first so we never type half a string.
+	plan, maps, bad, typeable := plan_typing(text)
+	if !typeable {
+		reply_error(req, fmt.tprintf("cannot type %q (control character)", bad))
+		return
 	}
 	// delay_ms > 0 types one character at a time (for apps that drop bursts).
 	delay, _ := param_int(req, "delay_ms")
 	user_shift := seat.mods_depressed & MOD_SHIFT != 0
 	j := job_begin(req)
-	for r in text {
-		k, _ := char_to_key(r)
+	for p in plan {
+		if p.set_map >= 0 {
+			job_keymap(j, maps[p.set_map])
+		}
+		k := p.key
 		if k.shift && !user_shift {
 			job_key(j, KEY_LEFTSHIFT, true)
 		}

@@ -1,6 +1,8 @@
 package server_test
 
+import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 import "autode:render"
 import "autode:server"
 
@@ -49,6 +51,52 @@ key_parsing :: proc(t: ^testing.T) {
 	testing.expect(t, typeable && k.code == 53 && !k.shift)
 	_, typeable = server.char_to_key('é')
 	testing.expect(t, !typeable)
+}
+
+@(test)
+typing_plan :: proc(t: ^testing.T) {
+	// ASCII keys keep their base codes; new characters fill the extra keys in order.
+	keys, maps, _, ok := server.plan_typing("aéb€é")
+	testing.expect(t, ok)
+	testing.expect_value(t, len(maps), 1)
+	testing.expect_value(t, len(keys), 5)
+	if len(keys) == 5 && len(maps) == 1 {
+		testing.expect_value(t, keys[0], server.Plan_Key{{30, false}, -1})
+		testing.expect_value(t, keys[1], server.Plan_Key{{server.EXTRA_KEYS[0].code, false}, 0})
+		testing.expect_value(t, keys[3], server.Plan_Key{{server.EXTRA_KEYS[1].code, false}, -1})
+		testing.expect_value(t, keys[4], server.Plan_Key{{server.EXTRA_KEYS[0].code, false}, -1})
+		testing.expect_value(t, maps[0].n, 2)
+		testing.expect(t, maps[0].runes[0] == 'é' && maps[0].runes[1] == '€')
+	}
+	// One character more than there are extra keys starts a second map.
+	text: [dynamic]rune
+	defer delete(text)
+	for i in 0 ..= len(server.EXTRA_KEYS) {
+		append(&text, rune(0x400 + i))
+	}
+	s := utf8.runes_to_string(text[:], context.temp_allocator)
+	keys, maps, _, ok = server.plan_typing(s)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(maps), 2)
+	if len(maps) == 2 {
+		last := keys[len(keys) - 1]
+		testing.expect_value(t, last, server.Plan_Key{{server.EXTRA_KEYS[0].code, false}, 1})
+		testing.expect_value(t, maps[1].n, 1)
+	}
+	// Control characters are refused.
+	_, _, bad, refused := server.plan_typing("ok\r")
+	testing.expect(t, !refused && bad == '\r')
+	_, _, bad, refused = server.plan_typing("\u0085")
+	testing.expect(t, !refused && bad == 0x85)
+
+	// Keysyms: Latin-1 legacy, the rest Unicode; both inserted into the symbols section.
+	testing.expect_value(t, server.char_keysym('é'), u32(0xe9))
+	testing.expect_value(t, server.char_keysym('Ж'), u32(0x1000416))
+	km := server.keymap_text(maps[0])
+	testing.expect(t, strings.contains(km, "key <AB11> {\t[ 0x1000400 ] };"))
+	testing.expect(t, strings.index(km, "key <AB11> {") > strings.index(km, "xkb_symbols"))
+	testing.expect_value(t, server.keymap_text({}), server.KEYMAP_TEXT)
+	free_all(context.temp_allocator)
 }
 
 @(test)

@@ -96,8 +96,13 @@ Magnified is the default; native is `--xwayland-native` (see
 - **X11 clipboard**: only `CLIPBOARD` is shared between X and Wayland apps. `PRIMARY`
   (select, then middle-click) stays inside X, because Wayland has no primary selection here.
   `MULTIPLE` conversions are refused.
-- **Text input**: `type_text` covers ASCII with a US layout. Non-ASCII text can be pasted with
-  `clipboard_set` + `ctrl+v`.
+- **Text input**: `type_text` types any Unicode text. Characters outside ASCII go through a
+  temporary keymap with extra keys (see [CONTROL.md](CONTROL.md#keyboard)). Checked with
+  KWrite (Qt 6, Wayland), zenity (GTK 4, Wayland) and xterm (X11): accents, Cyrillic, Greek,
+  CJK and emoji arrive as typed. An app that reads raw key codes instead of the keymap
+  (some games and remote-desktop clients) gets the wrong characters. Paste such text with
+  `clipboard_set` + `ctrl+v`. There is no input method (IME), so compose and preedit
+  behavior cannot be tested.
 - **No drag-and-drop** between apps (`start_drag` is cancelled), no touch, no tablets.
 - **Single output, one scale.** Output scales 1 to 4 (`--scale`), integer or fractional, for
   the whole session: no per-output or per-window scale. See

@@ -188,6 +188,7 @@ OP_CREATE_GC                :: u8(55)
 OP_FREE_GC                  :: u8(60)
 OP_PUT_IMAGE                :: u8(72)
 OP_QUERY_EXTENSION          :: u8(98)
+OP_GET_KEYBOARD_MAPPING     :: u8(101)
 OP_KILL_CLIENT              :: u8(113)
 
 // Predefined atoms (X11 protocol, appendix B).
