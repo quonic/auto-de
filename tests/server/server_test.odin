@@ -150,29 +150,49 @@ blink_classification :: proc(t: ^testing.T) {
 }
 
 @(test)
-scale_helpers :: proc(t: ^testing.T) {
+output_helpers :: proc(t: ^testing.T) {
 	srv := &server.srv
-	saved_w, saved_h, saved_s := srv.width, srv.height, srv.scale120
+	saved := srv.outputs
+	srv.outputs = nil
 	defer {
-		srv.width, srv.height = saved_w, saved_h
-		server.set_scale120(saved_s)
+		for o in srv.outputs {
+			server.output_destroy(o)
+		}
+		delete(srv.outputs)
+		srv.outputs = saved
 	}
-	srv.width, srv.height = 1366, 768
-	server.set_scale120(120)
-	testing.expect_value(t, srv.phys_w, 1366)
-	testing.expect_value(t, srv.phys_h, 768)
-	testing.expect_value(t, server.phys_rect({3, 4, 5, 6}), render.Rect{3, 4, 5, 6})
+	a := server.output_create({0, 0, 1366, 768}, 120)
+	testing.expect_value(t, a.name, "AUTODE-1")
+	testing.expect_value(t, a.phys_w, 1366)
+	testing.expect_value(t, a.phys_h, 768)
+	testing.expect_value(t, server.output_phys_rect(a), render.Rect{0, 0, 1366, 768})
 
-	server.set_scale120(180) // 1.5
-	testing.expect_value(t, srv.phys_w, 2049)
-	testing.expect_value(t, srv.phys_h, 1152)
-	testing.expect_value(t, server.phys(1), 2)
-	// Edges: [phys(1), phys(4)) = [2, 6); the size alone would be phys(3) = 5.
-	testing.expect_value(t, server.phys_rect({1, 1, 3, 3}), render.Rect{2, 2, 4, 4})
-	w, h := server.phys_size(3, 3)
-	testing.expect_value(t, w, 5)
-	testing.expect_value(t, h, 5)
-	testing.expect_value(t, server.screen_rect(), render.Rect{0, 0, 1366, 768})
+	server.output_set_scale(a, 180) // 1.5
+	testing.expect_value(t, a.phys_w, 2049)
+	testing.expect_value(t, a.phys_h, 1152)
+	testing.expect_value(t, a.fb.width, 2049)
+
+	// A second output to the right: its physical rect starts at phys(1366), so the
+	// two outputs tile in physical space at the same scale.
+	b := server.output_create({1366, 0, 640, 480}, 180)
+	testing.expect_value(t, b.name, "AUTODE-2")
+	testing.expect_value(t, server.output_phys_rect(b), render.Rect{2049, 0, 960, 720})
+	testing.expect_value(t, server.output_canvas(b).ox, 2049)
+	testing.expect_value(t, server.desktop_rect(), render.Rect{0, 0, 2006, 768})
+	testing.expect_value(t, server.primary_output(), a)
+	testing.expect_value(t, server.capture_scale120({0, 0, 10, 10}), 180)
+
+	// A capture across both outputs: each part from its framebuffer, black where no
+	// output is (below the smaller one).
+	for &p in a.fb.pixels { p = 0xffaa0000 }
+	for &p in b.fb.pixels { p = 0xff00bb00 }
+	img, pa := server.capture_image({1364, 478, 4, 4}, 180, context.temp_allocator)
+	testing.expect_value(t, pa, render.Rect{2046, 717, 6, 6})
+	px :: proc(img: render.Image, x, y: int) -> u32 { return img.pixels[y * img.width + x] }
+	testing.expect_value(t, px(img, 0, 0), 0xffaa0000) // AUTODE-1
+	testing.expect_value(t, px(img, 5, 0), 0xff00bb00) // AUTODE-2
+	testing.expect_value(t, px(img, 5, 5), 0xff000000) // below AUTODE-2
+	testing.expect_value(t, px(img, 0, 5), 0xffaa0000)
 }
 
 @(test)

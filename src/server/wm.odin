@@ -176,8 +176,10 @@ surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
 	return 0, 0, false
 }
 
+// The primary output above the taskbar.
 work_area :: proc() -> render.Rect {
-	return {0, 0, srv.width, srv.height - TASKBAR_HEIGHT}
+	r := primary_output().rect
+	return {r.x, r.y, r.w, r.h - TASKBAR_HEIGHT}
 }
 
 Insets :: struct {
@@ -357,7 +359,9 @@ find_window :: proc(id: u32) -> ^Window {
 FRAME_INTERVAL_NS :: 16_666_667
 
 damage_all :: proc() {
-	srv.damaged = true
+	for o in srv.outputs {
+		o.damaged = true
+	}
 	schedule_frame()
 }
 
@@ -385,21 +389,34 @@ on_frame_timer :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 	linux.read(w.fd, buf[:])
 	srv.frame_armed = false
 	pointer_refresh()
-	if srv.damaged {
-		srv.damaged = false
-		render_frame()
-		srv.frame_count += 1
+	if render_damaged() {
 		control_on_frame()
 	}
 	send_frame_callbacks()
 }
 
-// Compose the whole screen: desktop, windows (with frames), taskbar, popups, start menu.
-// This and the shell drawing it calls are the render pass: the only code that draws
-// into the physical framebuffer. It works in logical coordinates through the canvas.
-render_frame :: proc() {
-	cv := screen_canvas()
+// Render the outputs that have damage, as one frame. Returns false when none had.
+render_damaged :: proc() -> bool {
+	if !outputs_damaged() {
+		return false
+	}
 	shell_layout()
+	for o in srv.outputs {
+		if o.damaged {
+			o.damaged = false
+			render_output(o)
+		}
+	}
+	srv.frame_count += 1
+	return true
+}
+
+// Compose one output: desktop, windows (with frames), taskbar, popups, start menu.
+// This and the shell drawing it calls are the render pass: the only code that draws
+// into the physical framebuffers. It works in global logical coordinates through the
+// output's canvas, which clips to the output.
+render_output :: proc(o: ^Output) {
+	cv := output_canvas(o)
 	render.fill_rect(cv.img, render.image_rect(cv.img), render.C_DESKTOP)
 
 	for w in srv.windows {

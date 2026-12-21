@@ -55,8 +55,9 @@ seat_init :: proc() -> bool {
 	}
 	seat.keymap_fd = fd
 	seat.keymap_size = len(KEYMAP_TEXT) + 1
-	seat.px = f64(srv.width / 2)
-	seat.py = f64(srv.height / 2)
+	po := primary_output().rect
+	seat.px = f64(po.x + po.w / 2)
+	seat.py = f64(po.y + po.h / 2)
 	add_global(&wl.wl_seat_interface, 7, bind_seat)
 	return true
 }
@@ -331,8 +332,9 @@ pointer_set_focus :: proc(s: ^Surface) {
 
 // Move the pointer to a screen position and notify clients.
 pointer_move_to :: proc(x, y: f64) {
-	seat.px = clamp(x, 0, f64(srv.width - 1))
-	seat.py = clamp(y, 0, f64(srv.height - 1))
+	d := desktop_rect()
+	seat.px = clamp(x, f64(d.x), f64(d.x + d.w - 1))
+	seat.py = clamp(y, f64(d.y), f64(d.y + d.h - 1))
 	if drag.kind != .None {
 		drag_update() // the drag has the pointer (dnd.odin)
 		return

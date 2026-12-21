@@ -1042,24 +1042,56 @@ outputs: the same rule applies.
 
 #### 11.1 Output model (refactor)
 
-- [ ] `Output` struct (`src/server/output.odin`): name, logical rect, `scale120`, physical size,
+- [x] `Output` struct (`src/server/output.odin`): name, logical rect, `scale120`, physical size,
       framebuffer, damage flag, its bound `wl_output` objects and `zxdg_output_v1` objects.
       `srv.outputs` becomes `[dynamic]^Output` with one output; the list of bound `wl_output`
       objects moves into the output. `srv.width`, `srv.height`, `srv.scale120`, `srv.phys_*`
       and `srv.fb` are removed; the code uses `primary_output()` or the output it works on.
-- [ ] The scale helpers (`phys`, `phys_rect`, `capture_canvas`, `client_buffer_scale`) take the
+- [x] The scale helpers (`phys`, `phys_rect`, `capture_canvas`, `client_buffer_scale`) take the
       output, or the scale, instead of reading the global. `screen_rect()` becomes
       `desktop_rect()` (the bounding box of the layout).
-- [ ] `render_frame` loops over the outputs that have damage. Damage that is a logical rect sets
+- [x] `render_frame` loops over the outputs that have damage. Damage that is a logical rect sets
       the flag of every output it touches.
-- [ ] The capture paths compose from the output framebuffers through one helper
+- [x] The capture paths compose from the output framebuffers through one helper
       (`capture_compose(area, scale120) -> Image`). With one output this is the crop of today.
-- [ ] `bind_output`, `xdg_output_send`, `surface_enter_output`, `outputs_send_scale_change`
+- [x] `bind_output`, `xdg_output_send`, `surface_enter_output`, `outputs_send_scale_change`
       work per output. Names and events are unchanged.
-- [ ] The nested backend reads the primary output.
+- [x] The nested backend reads the primary output.
 
 Done when: no behavior change, all goldens are identical, and only `output.odin`, the render
 pass, the capture helper and `nested.odin` touch a framebuffer.
+
+Notes on what was built:
+
+- `src/server/output.odin`: `Output` (`name`, logical `rect`, `scale120`, `phys_w`/`phys_h`,
+  `fb`, `damaged`, `binds`, `xdg_outputs`), `output_create`, `output_destroy` (for 11.3),
+  `primary_output`, `output_set_scale`, `output_phys_rect`, `output_canvas`, `desktop_rect`,
+  `outputs_damaged`, the capture helpers and the `wl_output` code (moved from `server.odin`).
+  A `wl_output` object's `data` is its `Output`; a `zxdg_output_v1`'s `data` stays its
+  `wl_output` (nil once destroyed).
+- An output's physical rect is `to_phys_rect(rect, scale)`, so outputs side by side at the
+  same scale tile in physical space too. Its canvas origin is the top-left of that rect;
+  `render_output` draws the whole scene in global logical coordinates and the canvas clips it.
+  `render_damaged` runs `shell_layout` once and renders each damaged output; one call is one
+  frame (`frame_count`). It replaces `render_frame` and the `srv.damaged` flag.
+- The global helpers `phys`, `phys_rect`, `phys_size`, `screen_rect`, `screen_canvas`,
+  `set_scale120` and `capture_rect` are gone. Code that needs a scale now names it:
+  `client_buffer_scale(client, scale120)`, `scale_f64(scale120)`, `scale_text(scale120)`,
+  `surface_scale120(s)` (the primary's scale until 11.6), `preferred_scale120(s)`
+  (wp_fractional_scale), and `x_scale120()` for X native mode (one scale on all outputs).
+- Captures: `capture_scale120(area)` (highest scale the area covers), `capture_copy(dst, pa,
+  scale)` (black where no output is; outputs of another scale are skipped until 11.6),
+  `capture_image`, `capture_canvas(img, pa, scale)`. Screenshots and the recorder use them; the
+  recorder keeps the scale of its start. `waiter_hash` hashes each output's part of the area
+  in place (no composed image) and mixes in the logical area instead of the physical one.
+- Not changed yet, left for 11.2: work area, taskbar, popup bounds, pointer start and nested
+  pointer input use the primary output; the pointer clamp uses `desktop_rect`; `bind_output`
+  binds the primary output (one global); `surface_enter_output` still enters once.
+- Verification: all goldens identical. Built from main with the same compiler and compared
+  byte for byte at scales 1, 1.5 and 2: full, cursor, `window_id`, `region`, downscaled and
+  `logical` screenshots, the first frames of a screen and a window `.y4m` recording, the
+  `get_state.output` values, and a view-only `--nested` session inside a host session (host
+  screenshot at 1 and 1.5).
 
 #### 11.2 Multiple outputs, one scale
 

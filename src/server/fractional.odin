@@ -36,19 +36,19 @@ fractional_scale_requests := wl.Wp_Fractional_Scale_V1_Requests {
 	destroy = proc(obj: ^wl.Object) {},
 }
 
-// The scale (120ths) a client should render at. Xwayland gets 120: X apps see a
-// scale-1 output and are magnified (see client_buffer_scale).
-client_scale120 :: proc(c: ^Client) -> int {
-	if c != nil && c.is_xwayland {
+// The scale (120ths) a surface should render at: that of its output. Xwayland gets
+// 120: X apps see a scale-1 output and are magnified (see client_buffer_scale).
+preferred_scale120 :: proc(s: ^Surface) -> int {
+	if s.client != nil && s.client.is_xwayland {
 		return 120
 	}
-	return srv.scale120
+	return surface_scale120(s)
 }
 
 // Send the preferred scale to a surface's wp_fractional_scale_v1, if it has one.
 fractional_scale_send :: proc(s: ^Surface) {
 	if s != nil && s.fractional != nil {
-		wl.wp_fractional_scale_v1_send_preferred_scale(s.fractional, u32(client_scale120(s.client)))
+		wl.wp_fractional_scale_v1_send_preferred_scale(s.fractional, u32(preferred_scale120(s)))
 	}
 }
 
