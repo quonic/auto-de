@@ -1,7 +1,7 @@
 // Output hotplug (milestone 11.3): add, remove and change outputs while the session
 // runs. Every change keeps the layout rules (output_rules) and is refused while a
-// recording runs (the video frame size is fixed) and in nested mode (one host window
-// shows the primary output; per-output host windows come in 11.4).
+// recording runs (the video frame size is fixed). In nested mode each output has its own
+// host window: output_add opens one, output_remove closes it (nested.odin).
 //
 //   output_add {width, height, scale?, x?, y?} -> output info
 //   output_remove {output} -> {ok}
@@ -30,10 +30,6 @@ output_info :: proc(o: ^Output) -> Output_Info {
 output_change_allowed :: proc(req: ^Request) -> bool {
 	if rec.kind != .None {
 		reply_error(req, "cannot change outputs while recording")
-		return false
-	}
-	if nested.active {
-		reply_error(req, "cannot change outputs with --nested yet")
 		return false
 	}
 	return true
@@ -130,6 +126,9 @@ method_output_add :: proc(req: ^Request) {
 	o := output_create(r, scale120)
 	output_add_global(o)
 	announce_global(o.global)
+	if nested.active && !nested_view_open(o) {
+		log("nested: cannot open a host window for %s", o.name)
+	}
 	output_change_done()
 	reply(req, output_info(o))
 }
@@ -172,6 +171,9 @@ method_output_remove :: proc(req: ^Request) {
 		if o.slot in s.entered {
 			surface_set_outputs(s, s.entered - {o.slot})
 		}
+	}
+	if nested.active {
+		nested_view_close(o)
 	}
 	output_detach(o)
 	for x, i in srv.outputs {
@@ -229,6 +231,9 @@ method_output_configure :: proc(req: ^Request) {
 	old := o.rect
 	output_set_rect(o, r)
 	output_send_change(o)
+	if nested.active {
+		nested_output_changed(o)
+	}
 	for w in on {
 		window_move_from(w, old, o, min(int), min(int))
 	}

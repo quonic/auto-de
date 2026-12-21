@@ -23,6 +23,7 @@ register_methods :: proc() {
 	register_input_methods()
 	register_window_methods()
 	register_output_methods()
+	register_method("view", method_view)
 	register_wait_methods()
 	register_record_methods()
 	register_dnd_methods()
@@ -113,6 +114,7 @@ State_Info :: struct {
 	},
 	drag:      Maybe(Drag_Info), // running drag-and-drop, null when none
 	last_drop: Maybe(Last_Drop), // the last drag-and-drop that ended, null before the first
+	view:      Maybe(View_Info), // the nested view (nested.odin), null in a headless session
 	xwayland:  struct {
 		display: string, // ":N", "" when off
 		state:   string, // off | listening | starting | ready | failed
@@ -159,6 +161,9 @@ method_get_state :: proc(req: ^Request) {
 		outs[i] = output_info(o)
 	}
 	st.outputs = outs
+	if nested.active {
+		st.view = view_info()
+	}
 	po := primary_output()
 	st.output.width = po.rect.w
 	st.output.height = po.rect.h

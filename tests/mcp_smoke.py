@@ -159,6 +159,9 @@ assert [o["name"] for o in st["outputs"]] == ["AUTODE-1", "AUTODE-3"], st["outpu
 w = next(x for x in st["windows"] if x["id"] == win["id"])
 assert (w["x"], w["output"]) == (16, "AUTODE-1"), w
 print("ok: add_output, configure_output, remove_output (window moved to the primary)")
+err = rpc("tools/call", {"name": "view", "arguments": {"zoom": 0.5}})
+assert err["isError"] and "no nested view" in err["content"][0]["text"], err
+print("ok: view in a headless session is refused")
 proc.stdin.close()
 proc.wait(timeout=5)
 
