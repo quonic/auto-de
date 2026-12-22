@@ -132,10 +132,9 @@ timeout, take a screenshot to find out why before you try again.
   can; `launch` with `"x11":true` forces X11. X windows are listed with `"backend":"x11"`,
   `app_id` is the `WM_CLASS` class (`XTerm`), and they are driven like Wayland windows. The
   clipboard and the primary selection are shared with them.
-- A GTK 4 app exits at once (`app_output` shows `Lost connection to Wayland compositor`, the
-  session log `dmabuf import failed: mmap failed: EPERM`): it uses GTK's Vulkan renderer,
-  which makes buffers the CPU cannot read. `launch` sets `GSK_RENDERER=gl` to prevent this, so
-  check that nothing sets another value, and set it yourself for an app not started with `launch`.
+- An app exits at once and the session log shows `dmabuf import failed: the CPU cannot read this
+  GPU buffer`: its Vulkan driver makes buffers that autode cannot use. Run the app with OpenGL
+  (mpv: `--gpu-api=opengl`, GTK 4: `GSK_RENDERER=gl`, which `launch` sets) or software rendering.
 - The app shows the user's own profile or data: use `isolate_home=true`.
 - Drag-and-drop works between apps, Wayland and X11: `drag` (`mouse_drag`) with enough `steps` and
   `duration_ms`, then check `get_state.last_drop.result` (`finished`). `drop` drops text,

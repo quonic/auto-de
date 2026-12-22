@@ -4,7 +4,7 @@
 //
 //   test_client [--size WxH] [--title TEXT] [--blink MS] [--animate] [--subsurface] [--csd]
 //               [--paste read|print|stall] [--copy TEXT] [--primary] [--scale N] [--fractional]
-//               [--auto-scale]
+//               [--auto-scale] [--feedback] [--map-file PATH]
 //   --scale N:     buffer scale N: the buffer is N times the window size, the pattern is
 //                  the same in logical pixels plus a 1-physical-pixel checkerboard in the
 //                  red quadrant (sharp only when the buffer is copied 1:1)
@@ -44,6 +44,8 @@
 //                  "popup_configure X Y W H" (relative to the window) and "popup_done"
 //   --fullscreen NAME: ask to be fullscreen on the wl_output NAME (AUTODE-2), or on
 //                  any output with "any", before the first commit
+//   --feedback:    ask for the default linux-dmabuf feedback; prints "main_device N" (dev_t)
+//   --map-file PATH: map PATH into memory first, so that it is in /proc/PID/maps
 //   --subsurface:  two subsurfaces (see add_subsurfaces) with input regions: none on
 //                  "sub1", the right half of "sub2"; pointer_enter on one of them adds its name.
 //                  Keys run one step each (sub_step): 1 commits sub1 with its next color and
@@ -126,6 +128,7 @@ App :: struct {
 	popup:      ^wl.Object, // the open xdg_popup, or nil
 	popup_xdg:  ^wl.Object,
 	popup_surface: ^wl.Object,
+	feedback:   bool, // --feedback
 }
 
 app: App
@@ -167,6 +170,11 @@ registry_events := wl.Wl_Registry_Events {
 			app.deco_mgr = wl.wl_registry_bind(obj, name, &wl.zxdg_decoration_manager_v1_interface, 1)
 		case "wl_data_device_manager":
 			app.ddm = wl.wl_registry_bind(obj, name, &wl.wl_data_device_manager_interface, min(version, 3))
+		case "zwp_linux_dmabuf_v1":
+			if app.feedback && version >= 4 {
+				dmabuf := wl.wl_registry_bind(obj, name, &wl.zwp_linux_dmabuf_v1_interface, 4)
+				wl.zwp_linux_dmabuf_v1_get_default_feedback(dmabuf).handlers = &feedback_events
+			}
 		case "zwp_primary_selection_device_manager_v1":
 			app.psm = wl.wl_registry_bind(obj, name, &wl.zwp_primary_selection_device_manager_v1_interface, 1)
 		case "wl_seat":
@@ -952,6 +960,30 @@ buffer_events := wl.Wl_Buffer_Events {
 	},
 }
 
+feedback_events := wl.Zwp_Linux_Dmabuf_Feedback_V1_Events {
+	format_table = proc(obj: ^wl.Object, fd: linux.Fd, size: u32) {
+		linux.close(fd)
+	},
+	main_device = proc(obj: ^wl.Object, device: []u8) {
+		dev: u64
+		copy(([^]u8)(&dev)[:size_of(dev)], device)
+		emit("main_device %d", dev)
+	},
+}
+
+// The mapping stays until the process exits.
+map_file :: proc(path: string) {
+	fd, err := linux.open(strings.clone_to_cstring(path, context.temp_allocator), {.CLOEXEC})
+	if err == .NONE {
+		_, err = linux.mmap(0, 4096, {.READ}, {.PRIVATE}, fd, 0)
+		linux.close(fd)
+	}
+	if err != .NONE {
+		fmt.eprintfln("test_client: cannot map %s: %v", path, err)
+		os.exit(1)
+	}
+}
+
 main :: proc() {
 	app.width = 320
 	app.height = 240
@@ -972,6 +1004,11 @@ main :: proc() {
 			app.blink_ms, _ = strconv.parse_int(args[i])
 		case args[i] == "--animate":
 			app.animate = true
+		case args[i] == "--feedback":
+			app.feedback = true
+		case args[i] == "--map-file" && i + 1 < len(args):
+			i += 1
+			map_file(args[i])
 		case args[i] == "--subsurface":
 			app.with_sub = true
 		case args[i] == "--csd":

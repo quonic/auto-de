@@ -5,11 +5,14 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
 | App | Toolkit | Renders via | Decorations | Notes |
 |-----|---------|-------------|-------------|-------|
 | gtk3-demo | GTK 3 | wl_shm | client (CSD) | Header-bar drag moves the window (paced `mouse_drag`); popup menus positioned correctly |
-| adwaita-1-demo | GTK 4.24 + libadwaita | linux-dmabuf (GPU) | client (CSD) | Runs with GTK's GL renderer: `launch` sets `GSK_RENDERER=gl`, because the default Vulkan renderer fails, see [known limitations](#known-limitations) |
+| adwaita-1-demo | GTK 4.24 + libadwaita | linux-dmabuf (GPU) | client (CSD) | Runs with GTK's GL renderer, because `launch` sets `GSK_RENDERER=gl`; the Vulkan renderer works too, see [known limitations](#known-limitations) |
 | KWrite / Kate | Qt 6 | wl_shm | server | Typing, copy/paste via clipboard both directions, drag-and-drop of text and files (from Dolphin or `drop`) |
 | Konsole | Qt 6 | wl_shm | server | |
 | Alacritty | winit + EGL | linux-dmabuf (GPU) | server | Linear dmabufs; `LIBGL_ALWAYS_SOFTWARE=1` forces wl_shm |
 | kitty | GLFW + EGL | linux-dmabuf (GPU) | server | |
+| vkcube | Vulkan (RADV) | linux-dmabuf (GPU) | server | Also with lavapipe (software Vulkan, wl_shm) |
+| mpv | Vulkan (default) or OpenGL | linux-dmabuf (GPU) | server | |
+| Blender 5.3 | Vulkan (default) or OpenGL | linux-dmabuf (GPU) | server | |
 | Firefox | GTK 3 + WebRender | linux-dmabuf (GPU) | client | Subsurfaces + viewporter; its content subsurface has an empty input region, so the pointer goes to the toplevel; `isolate_home` gives a fresh profile |
 | Chromium | Ozone/Wayland | linux-dmabuf (GPU) | server | Needs no flags; app_id `chromium-browser` |
 | Visual Studio Code | Electron (Ozone/Wayland) | linux-dmabuf (GPU) | server | app_id `com.microsoft.VSCode`; the `code` launcher detaches, so `app_output` is empty. The menu bar opens on a click only after the pointer hovered it (`mouse_move`, then `mouse_click`). Its first window has the size of the whole screen, so the frame reaches past the screen edges |
@@ -191,10 +194,12 @@ Found and fixed during these checks (all of them also with one output):
   font has strokes of uneven width. Physical screenshots and recordings at scale 2 have 4× the
   pixels; MCP screenshots default to the logical size. `set_scale` is refused during a
   recording and in X native mode.
-- **GTK 4's Vulkan renderer** (the default in GTK 4.24) allocates linear dmabufs that the CPU
-  cannot map on the test machine (amdgpu: `mmap` fails with `EPERM`), so autode disconnects
-  the app (`dmabuf import failed: mmap failed: EPERM` in the log, `Lost connection to Wayland
-  compositor` from the app). `launch` therefore sets `GSK_RENDERER=gl`; `launch` env can set
-  another renderer (`cairo`, `vulkan`). A GTK 4 app that is not started with `launch` needs
-  the variable in its own environment. Other Vulkan apps fail the same way: launch mpv with
-  `--gpu-api=opengl` or `--vo=wlshm`.
+- **Vulkan apps copy each frame once more.** Mesa's Vulkan drivers can put linear buffers in memory
+  that the CPU cannot read (amdgpu: `mmap` fails with `EPERM`). autode therefore names another
+  GPU device to a process that has a Mesa Vulkan driver (`libvulkan_*.so`) loaded: the app still
+  renders on the GPU, then Mesa copies the frame to system memory. If such a process also
+  uses OpenGL on Wayland, that part renders in software. Tested only on AMD (RADV). A driver
+  that ignores the device can still be disconnected, with `dmabuf import failed: the CPU cannot
+  read this GPU buffer` in the log: run the app with OpenGL or software rendering. `launch` sets
+  `GSK_RENDERER=gl`, so GTK 4 uses OpenGL and needs no extra copy; `launch` env can set
+  another renderer (`vulkan`, `cairo`).
