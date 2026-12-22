@@ -13,7 +13,8 @@
 //   --fullscreen:        _NET_WM_STATE_FULLSCREEN in _NET_WM_STATE before mapping (EWMH)
 //   --motion:            also print pointer motion
 //   --drag-move:         a left button press asks the WM to move the window
-//                        (_NET_WM_MOVERESIZE, like a client-side title bar)
+//                        (_NET_WM_MOVERESIZE, like a client-side title bar), and a release
+//                        cancels the move (_NET_WM_MOVERESIZE_CANCEL), like GTK
 //   --override-redirect: after the main window maps, open a 120x80 override-redirect
 //                        popup at root position X,Y (events printed with a "popup_" prefix)
 //   --randr:             print the RandR monitors of the screen (GetMonitors, RandR 1.5),
@@ -479,6 +480,16 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 		}
 	case x11.Button_Release_Event:
 		emit("%sbutton %d released %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
+		if app.drag_move && e.detail == 1 && e.event == app.win {
+			// Like GTK: a release cancels the move. Xwayland reports one as soon as the
+			// WM takes the pointer, while the button is still down.
+			MOVERESIZE_CANCEL :: 11
+			msg := x11.client_message_from_u32(app.win, atom(._NET_WM_MOVERESIZE),
+				{u32(i32(e.root_x)), u32(i32(e.root_y)), MOVERESIZE_CANCEL, 1, 1})
+			x11.send_event(app.conn, false, app.screen.root,
+				x11.EVENT_MASK_SUBSTRUCTURE_REDIRECT | x11.EVENT_MASK_SUBSTRUCTURE_NOTIFY, msg)
+			emit("moveresize_cancel")
+		}
 	case x11.Motion_Notify_Event:
 		emit("%smotion %d %d", prefix(e.event), e.event_x, e.event_y)
 	case x11.Enter_Notify_Event:

@@ -1364,17 +1364,32 @@ Notes on what was built:
 
 #### 11.7 Compatibility and docs
 
-- [ ] Compatibility matrix with two outputs, at one scale and at 1 + 1.5: GTK 3, GTK 4, a Qt 6
+- [x] Compatibility matrix with two outputs, at one scale and at 1 + 1.5: GTK 3, GTK 4, a Qt 6
       app, Chromium/Electron, Firefox, a terminal, and X apps in both X modes. Check: windows
       open where expected, menus and popups near the edge between outputs, fullscreen on the
       second output (a video in Firefox, F11 in Chromium), dragging a window between outputs,
       the redraw at the new scale, and apps on an output that is removed.
-- [ ] COMPATIBILITY.md: a "Multiple outputs" section with rows and the known limitations
+- [x] COMPATIBILITY.md: a "Multiple outputs" section with rows and the known limitations
       (below).
-- [ ] README (a two-output screenshot and a nested view screenshot), USAGE.md (a multi-output
+- [x] README (a two-output screenshot and a nested view screenshot), USAGE.md (a multi-output
       testing workflow, the nested view and its controls), CONTROL.md, the autode skill,
       `MCP_INSTRUCTIONS` (screenshots of the whole desktop are wide: use `output`), and remove
       "multiple outputs" from "Planned for later" in AGENTS.md.
+
+Notes on what was done:
+
+- The matrix ran with gtk3-widget-factory, adwaita-1-demo, KWrite, Konsole, kitty, Firefox,
+  Chromium, VS Code, and xterm, gtk3-widget-factory, KCalc and Chromium on X11 (default mode at
+  1 + 1 and 1 + 1.5, native mode at 2 + 2). The results are in COMPATIBILITY.md.
+- Three bugs turned up, none specific to several outputs, and were fixed here:
+  `xdg_toplevel.wm_capabilities` was never sent (kitty refused fullscreen); GTK's
+  `_NET_WM_MOVERESIZE_CANCEL`, sent when Xwayland reports a release as the window manager takes
+  the pointer, ended X11 header-bar drags at once (now ignored while a button is down); and a
+  dmabuf commit read GPU memory with 4-byte loads (over 500 ms for 1000x700 on amdgpu), now one
+  bulk copy into a reused buffer. `test_client` prints `wm_capabilities`; `x11_client
+  --drag-move` cancels on release like GTK, so the existing drag test covers the fix.
+- `tools/readme_images.sh outputs nested` makes the two new README images; the nested one runs
+  a guest session with `--nested` inside a headless host session.
 
 ### Known limitations to document
 

@@ -52,7 +52,12 @@ cat "$XDG_RUNTIME_DIR/out"   # AUTODE_READY display=autode-0 control=/tmp/ade.XX
   output=AUTODE-2` captures one output (the default captures all of them). `output_add
   width=W height=H`, `output_configure output=NAME ...` and `output_remove output=NAME` (MCP
   `add_output`, `configure_output`, `remove_output`) plug monitors in and out while apps run;
-  the windows of a removed output move to the primary one.
+  the windows of a removed output move to the primary one. A screenshot of all outputs is
+  wide: look at one with `output=`, or at a `region` around the edge between two. To test an
+  app on several monitors, check: it opens on the pointer's output, a menu next to the edge
+  opens in the right place, a title-bar drag to the other output, fullscreen on the second
+  output, and `output_remove` of its output (the steps are in `docs/USAGE.md`, "Testing an app
+  on several outputs").
 - When you are done, run `autode ctl quit`. Always stop a session that you started.
 
 ## 2. The core loop
@@ -126,7 +131,7 @@ timeout, take a screenshot to find out why before you try again.
   `app_id` is the `WM_CLASS` class (`XTerm`), and they are driven like Wayland windows. The
   clipboard is shared (CLIPBOARD only, not PRIMARY).
 - A GTK 4 app exits at once (`app_output` shows `Lost connection to Wayland compositor`, the
-  session log `dmabuf import failed: mmap failed: EPERM`): launch it with `env={"GSK_RENDERER":"ngl"}` (its Vulkan renderer makes buffers the CPU
+  session log `dmabuf import failed: mmap failed: EPERM`): launch it with `env={"GSK_RENDERER":"gl"}` (its Vulkan renderer makes buffers the CPU
   cannot read).
 - The app shows the user's own profile or data: use `isolate_home=true`.
 - Drag-and-drop works between Wayland apps: `drag` (`mouse_drag`) with enough `steps` and

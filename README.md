@@ -35,6 +35,10 @@ JSON socket, or from an AI agent through its built-in MCP server.
   (`wp_fractional_scale_v1`, `xdg_output`), and `set_scale` changes the scale while apps run.
   Scripts keep their logical coordinates; screenshots have the physical pixels, so tests see
   blurry text, wrong sizes and wrong click positions.
+- **Multiple outputs.** Several monitors side by side (`--output 1920x1080 --output
+  1280x720@2`), each with its own scale. Plug them in, change them and remove them while apps
+  run (`output_add`, `output_configure`, `output_remove`) to test how an app handles a
+  monitor that appears or goes away.
 - **Clipboard and drag-and-drop.** Copy, paste and drag between apps like on a real desktop,
   and set the clipboard or drop text and files onto a window from a script (`clipboard_set`,
   `drop`).
@@ -43,8 +47,8 @@ JSON socket, or from an AI agent through its built-in MCP server.
 - **AI-agent ready.** `autode mcp` is an MCP stdio server that starts its own session. Add it
   to Claude Code or any MCP client and the agent can test your app.
 - **Recording and watching.** Record a session to `.mp4` or `.webm` (ffmpeg) or `.y4m` (no
-  tools needed). Use `--nested` to watch a session live in a window, or `--interactive` to
-  take over the mouse and keyboard.
+  tools needed). Use `--nested` to watch a session live, one resizable window per output with
+  a small control strip, or `--interactive` to take over the mouse and keyboard.
 - **No dependencies.** One binary written in [Odin](https://odin-lang.org). The Wayland
   protocol, the rendering, PNG output and the font are all in-tree. It links only libc.
 
@@ -65,6 +69,17 @@ render at scale 2 and are copied 1:1, the Windows 95 desktop is pixel-doubled, a
 `get_state` still reports the logical size:
 
 <img src="docs/images/hidpi.png" alt="A 1920x1080 screenshot of a session at output scale 2: gtk3-demo and a kitty terminal with sharp text next to the pixel-doubled taskbar and title bar. The terminal shows get_state output with width 960, height 540 and scale 2.0." width="900">
+
+Two outputs, `--output 960x600 --output 800x600`: the taskbar is on the primary output, and
+`get_state` lists the outputs and the output of each window:
+
+<img src="docs/images/outputs.png" alt="A 1760x600 screenshot of two outputs side by side: gtk3-demo and the taskbar on the left output AUTODE-1, a kitty terminal on the right output AUTODE-2 showing get_state output with both outputs and the output of each window." width="900">
+
+The same session watched with `--nested`: each output has its own window on your desktop,
+with a control strip for the window size (`100%`, `50%`) and for sending your mouse and keyboard
+into the session (`Input`). Scripts change it with `view`:
+
+<img src="docs/images/nested.png" alt="Two host windows titled Auto DE (autode-1, AUTODE-1) and Auto DE (autode-1, AUTODE-2), each with a strip of buttons 100%, 50% and Input and the output's name, size and scale. The first shows gtk3-demo and the taskbar, the second a terminal with the output of autode ctl view." width="900">
 
 ## Quick start
 
@@ -109,9 +124,9 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 
 | Document | Contents |
 |----------|----------|
-| [Usage guide](docs/USAGE.md) | Sessions, scripting, targeting, waiting, configuration, HiDPI, recording, MCP, CI |
+| [Usage guide](docs/USAGE.md) | Sessions, scripting, targeting, waiting, configuration, multiple outputs, HiDPI, recording, MCP, CI |
 | [Control API reference](docs/CONTROL.md) | Every control method, its parameters and reply; key names; element ids; MCP tools |
-| [Compatibility](docs/COMPATIBILITY.md) | Tested apps (also at HiDPI scales) and known limitations |
+| [Compatibility](docs/COMPATIBILITY.md) | Tested apps (also at HiDPI scales and on two outputs) and known limitations |
 | [Design and architecture](docs/PLAN.md) | How it is built and why |
 | [AGENTS.md](AGENTS.md) | Contributor guide: layout, constraints, build and test |
 
@@ -119,8 +134,8 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 
 All milestones in the [plan](docs/PLAN.md) are implemented: the Wayland core, xdg-shell, the
 desktop shell, input, the control socket, MCP, recording, the nested backend, GPU clients and
-X11 apps through Xwayland, and HiDPI (integer and fractional output scale). Not supported
-yet: multiple outputs and input methods. See
+X11 apps through Xwayland, HiDPI (integer and fractional output scale) and multiple outputs
+with a scale each. Not supported yet: input methods. See
 [known limitations](docs/COMPATIBILITY.md#known-limitations).
 
 ## Contributing

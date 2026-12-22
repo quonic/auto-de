@@ -232,6 +232,7 @@ xdg_surface_commit :: proc(x: ^Xdg_Surface) {
 		w := x.window
 		if !x.configured {
 			x.configured = true
+			toplevel_send_capabilities(w)
 			toplevel_send_configure(w)
 			return
 		}
@@ -345,6 +346,22 @@ toplevel_requests := wl.Xdg_Toplevel_Requests {
 		}
 		damage_all()
 	},
+}
+
+// xdg_toplevel v5 wm_capabilities, required before the initial configure. A client
+// that gets none may take it as "nothing supported": kitty then refuses fullscreen.
+// No window_menu: show_window_menu is ignored.
+toplevel_send_capabilities :: proc(w: ^Window) {
+	t := window_xdg(w)
+	if t == nil || t.toplevel.version < 5 {
+		return
+	}
+	caps := [3]u32{
+		u32(wl.Xdg_Toplevel_Wm_Capabilities.maximize),
+		u32(wl.Xdg_Toplevel_Wm_Capabilities.fullscreen),
+		u32(wl.Xdg_Toplevel_Wm_Capabilities.minimize),
+	}
+	wl.xdg_toplevel_send_wm_capabilities(t.toplevel, ([^]u8)(&caps[0])[:len(caps) * 4])
 }
 
 toplevel_send_configure :: proc(w: ^Window) {

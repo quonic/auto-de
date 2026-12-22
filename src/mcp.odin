@@ -30,7 +30,8 @@ Drag-and-drop between Wayland apps works with drag (paced press, move, release);
 drop drops text, files or other data from outside onto a window, as if dragged from a file manager.
 A session can have several outputs (monitors) side by side in one coordinate space: get_state.outputs lists them (name AUTODE-1 ..., x, y,
 width, height, scale; the first is the primary, with the taskbar) and each window's output. New windows open on the output under the pointer.
-A screenshot of the whole desktop covers every output (black where there is none); pass output="AUTODE-2" for one output.
+A screenshot of the whole desktop covers every output (black where there is none), so it is wide and its details are small:
+pass output="AUTODE-2" to look at one output, or a region around the edge between two outputs.
 add_output, remove_output and configure_output plug, unplug and change outputs while apps run (to test how an app handles a monitor
 that appears, goes away or changes); windows on a removed output move to the primary one.
 X11-only apps need the server started with --xwayland (get_state.xwayland.state is then not "off"); launch_app x11=true forces an app onto X11.`

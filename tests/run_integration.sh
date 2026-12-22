@@ -196,6 +196,11 @@ wait_output() {
 PPID_READ=$(ctl launch "{\"command\":[\"$CLIENT\",\"--paste\",\"read\",\"--title\",\"PasteRead\",\"--size\",\"120x80\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
 ctl wait_for_window title=PasteRead >/dev/null || fail "paste read window"
 wait_output "$PPID_READ" 'paste 100000' || fail "client did not receive all 100000 clipboard bytes"
+# xdg_toplevel v5: wm_capabilities comes before the initial configure.
+ctl app_output pid="$PPID_READ" stream=stdout | python3 -I -c "
+import json, sys
+lines = [l for l in json.load(sys.stdin)['stdout'].splitlines() if l.split(' ')[0] in ('wm_capabilities', 'configure')]
+sys.exit(0 if lines[0] == 'wm_capabilities [maximize,fullscreen,minimize]' else 1)" || fail "no wm_capabilities before the initial configure"
 PPID_STALL=$(ctl launch "{\"command\":[\"$CLIENT\",\"--paste\",\"stall\",\"--title\",\"PasteStall\",\"--size\",\"120x80\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
 ctl wait_for_window title=PasteStall >/dev/null || fail "paste stall window"
 wait_output "$PPID_STALL" 'paste_stall' || fail "stalling client did not receive the selection"

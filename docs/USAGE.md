@@ -236,8 +236,10 @@ What the window manager does with several outputs:
 - Fullscreen (`xdg_toplevel.set_fullscreen`, `_NET_WM_STATE_FULLSCREEN`) covers the output the
   app asks for, or the window's output. While the topmost window of the primary output is
   fullscreen, the taskbar is hidden. `restore` ends fullscreen.
-- Menus and other popups stay on the output of their window: near the edge they flip or slide
-  instead of crossing to the next output.
+- Menus and other popups stay on the output of their window when the app allows it (the flip
+  and slide adjustments of `xdg_positioner`): near the edge they flip or slide instead of
+  crossing to the next output. A popup without these adjustments can cross the edge (seen with
+  Chromium's `<select>` lists).
 - The pointer cannot get lost in a gap: a point outside every output moves to the nearest
   point of the nearest output.
 
@@ -295,6 +297,29 @@ autode ctl output_remove output=AUTODE-2               # its windows move to AUT
   output cannot be removed.
 - Every change must keep the layout rules above. The changes are refused while a recording
   runs. With `--nested`, an added output gets its own window and a removed one's window closes.
+
+**Testing an app on several outputs.** These are the checks behind the
+[compatibility table](COMPATIBILITY.md#multiple-outputs). Give the second output another scale
+to cover HiDPI in the same run:
+
+```sh
+autode run --output 1280x720 --output 1280x720@1.5 --clock 12:00 --isolate-home &
+autode ctl mouse_move x=1920 y=360                    # 1. the pointer on AUTODE-2:
+autode ctl launch command=myapp                       #    the window opens there
+autode ctl get_state | jq -c '.windows[] | {id, output}'
+autode ctl move window_id=1 x=900 y=100               # 2. across the edge: open a menu
+                                                      #    near x 1280 and screenshot it
+autode ctl move window_id=1 output=AUTODE-1 x=40 y=40 # 3. drag the title bar to AUTODE-2
+autode ctl mouse_drag x1=300 y1=55 x2=1580 y2=75 steps=30 duration_ms=900
+autode ctl --out o2.png screenshot output=AUTODE-2    #    redrawn at 1.5: sharp text
+autode ctl key combo=f11                              # 4. fullscreen covers AUTODE-2 only
+autode ctl key combo=f11
+autode ctl output_remove output=AUTODE-2              # 5. the window moves to AUTODE-1
+autode ctl output_add width=1280 height=720 scale=1.5 #    and a new AUTODE-3 comes back
+```
+
+A whole-desktop screenshot of this layout is 3840x1080 (both outputs at 1.5). Pass `output` to
+look at one output, or a `region` around the edge between them.
 
 ## HiDPI (output scale)
 
@@ -531,9 +556,9 @@ claude mcp add autode -- /path/to/auto-de/build/autode mcp
 ```
 
 `autode mcp` is an MCP server on stdio. It starts its own headless session (and stops it on
-exit), so the agent needs nothing else running. It accepts the session options `--size`,
-`--scale`, `--config`, `--clock`, `--isolate-home`, `--nested`, `--xwayland` and
-`--xwayland-native`. To share a session with a script, start
+exit), so the agent needs nothing else running. It accepts the session options `--size` or
+`--output`, `--scale`, `--config`, `--clock`, `--isolate-home`, `--nested[=single]`,
+`--xwayland` and `--xwayland-native`. To share a session with a script, start
 `autode run` yourself and pass `--attach <control socket>`.
 
 Each MCP tool call becomes one control request. The tool names and their mapping to control

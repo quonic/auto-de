@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates the README images in docs/images/ by driving real apps in a headless session.
 #   tools/readme_images.sh            # all images
-#   tools/readme_images.sh desktop    # only some of: desktop elements demo hidpi
+#   tools/readme_images.sh desktop    # only some of: desktop elements demo hidpi outputs nested
 #
 # Needs: build/autode, gtk3-demo, kitty, jq, python3 with Pillow, ffmpeg (for demo.gif).
 # Unlike tests/golden/, these images depend on the host's app versions and themes, so they are
@@ -37,8 +37,8 @@ kitty_command() {
 		"kitty -T Terminal -o font_size=10 -o confirm_os_window_close=0 -o cursor_blink_interval=0 bash --norc"
 }
 
-# start_session WIDTHxHEIGHT [autode run options]: a fresh session in its own runtime dir, so
-# window ids start at 1.
+# start_session WIDTHxHEIGHT|NAME [autode run options]: a fresh session in its own runtime dir,
+# so window ids start at 1. A NAME that is not a size runs without --size (for --output).
 start_session() {
 	stop_session
 	export XDG_RUNTIME_DIR=$WORK/run.$1
@@ -64,7 +64,9 @@ exec = kwrite
 name = Web Browser
 exec = firefox
 INI
-	"$AUTODE" run --size "$1" "${@:2}" --config "$XDG_RUNTIME_DIR/autode.ini" --isolate-home --quiet \
+	local size=(--size "$1")
+	[[ $1 =~ ^[0-9]+x[0-9]+$ ]] || size=()
+	"$AUTODE" run "${size[@]}" "${@:2}" --config "$XDG_RUNTIME_DIR/autode.ini" --isolate-home --quiet \
 		> "$XDG_RUNTIME_DIR/out" 2> "$XDG_RUNTIME_DIR/log" &
 	SERVER_PID=$!
 	for _ in $(seq 50); do grep -q AUTODE_READY "$XDG_RUNTIME_DIR/out" && break; sleep 0.1; done
@@ -234,6 +236,67 @@ shot_hidpi() {
 	quiet --out "$OUT/hidpi.png" screenshot
 }
 
+# Two outputs side by side (1760x600 in all): the taskbar on the primary, a terminal on the
+# second output showing the layout and which output each window is on.
+shot_outputs() {
+	echo "outputs.png"
+	start_session outputs --output 960x600 --output 800x600
+	quiet launch '{"command":["gtk3-demo"]}'
+	quiet wait_for_window app_id=gtk3-demo timeout_ms=15000
+	quiet resize window_id=1 width=700 height=480
+	local term
+	term=$(launch_kitty)
+	settle
+	quiet move window_id="$term" output=AUTODE-2 x=30 y=40
+	quiet resize window_id="$term" width=740 height=500
+	settle
+	quiet type_text text="autode ctl get_state | jq -c '.outputs[] | {name, x, width, height, primary}'"
+	quiet key combo=Return
+	term_done "$term"
+	quiet type_text text="autode ctl get_state | jq -c '.windows[] | {id, app_id, output}'"
+	quiet key combo=Return
+	term_done "$term"
+	quiet mouse_click target=window.1
+	settle
+	quiet --out "$OUT/outputs.png" screenshot
+}
+
+# The nested view: a session with two outputs inside a host session, one host window per
+# output, each with its control strip. The host is a headless autode too.
+shot_nested() {
+	echo "nested.png"
+	start_session 1200x500
+	local guest=$XDG_RUNTIME_DIR/autode-1.ctl
+	WAYLAND_DISPLAY=autode-0 "$AUTODE" run --output 560x340 --output 480x340 --nested \
+		--clock 12:00 --isolate-home --quiet > "$XDG_RUNTIME_DIR/guest.out" 2> "$XDG_RUNTIME_DIR/guest.log" &
+	quiet wait_for_window title="Auto DE (autode-1, AUTODE-2)" match=exact timeout_ms=10000
+	gctl() { AUTODE_CTL=$guest "$AUTODE" ctl "$@"; }
+	gctl launch '{"command":["gtk3-demo"]}' >/dev/null
+	gctl wait_for_window app_id=gtk3-demo timeout_ms=15000 >/dev/null
+	gctl resize window_id=1 width=480 height=280 >/dev/null
+	# The guest terminal talks to the guest session.
+	local env
+	env=$(jq -cn --arg path "$(dirname "$AUTODE"):$PATH" --arg ctl "$guest" '{PATH: $path, AUTODE_CTL: $ctl, PS1: "$ "}')
+	gctl launch "{\"command\":[\"kitty\",\"-T\",\"Terminal\",\"-o\",\"font_size=9\",\"-o\",\"confirm_os_window_close=0\",\"-o\",\"cursor_blink_interval=0\",\"bash\",\"--norc\"],\"env\":$env}" >/dev/null
+	local term
+	term=$(gctl wait_for_window app_id=kitty timeout_ms=15000 | jq -r .id)
+	gctl move window_id="$term" output=AUTODE-2 x=10 y=10 >/dev/null
+	gctl resize window_id="$term" width=450 height=290 >/dev/null
+	gctl wait_for_idle quiet_ms=400 timeout_ms=15000 >/dev/null
+	gctl type_text text="autode ctl view | jq -c '.outputs[] | {output, width, height, zoom}'" >/dev/null
+	gctl key combo=Return >/dev/null
+	sleep 0.5
+	gctl wait_for_stable window_id="$term" quiet_ms=800 timeout_ms=15000 >/dev/null
+	gctl mouse_click target=window.1.titlebar >/dev/null 2>&1 || gctl focus window_id=1 >/dev/null
+	gctl mouse_move x=530 y=300 >/dev/null
+	quiet move window_id=1 x=20 y=30
+	quiet move window_id=2 x=610 y=30
+	sleep 0.5
+	settle
+	quiet --out "$OUT/nested.png" screenshot
+	gctl quit >/dev/null || true
+}
+
 # Animated demo: open apps from the Start menu, type into a terminal, query the state.
 shot_demo() {
 	echo "demo.gif"
@@ -284,14 +347,16 @@ shot_demo() {
 }
 
 targets=("$@")
-[[ ${#targets[@]} -eq 0 ]] && targets=(desktop elements demo hidpi)
+[[ ${#targets[@]} -eq 0 ]] && targets=(desktop elements demo hidpi outputs nested)
 for t in "${targets[@]}"; do
 	case $t in
 	desktop) shot_desktop ;;
 	elements) shot_elements ;;
 	demo) shot_demo ;;
 	hidpi) shot_hidpi ;;
-	*) echo "unknown image $t (desktop, elements, demo, hidpi)" >&2; exit 1 ;;
+	outputs) shot_outputs ;;
+	nested) shot_nested ;;
+	*) echo "unknown image $t (desktop, elements, demo, hidpi, outputs, nested)" >&2; exit 1 ;;
 	esac
 done
 stop_session

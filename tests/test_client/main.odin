@@ -158,7 +158,7 @@ registry_events := wl.Wl_Registry_Events {
 			app.seat = wl.wl_registry_bind(obj, name, &wl.wl_seat_interface, min(version, 7))
 			app.seat.handlers = &seat_events
 		case "xdg_wm_base":
-			app.wm_base = wl.wl_registry_bind(obj, name, &wl.xdg_wm_base_interface, min(version, 4))
+			app.wm_base = wl.wl_registry_bind(obj, name, &wl.xdg_wm_base_interface, min(version, 5))
 			app.wm_base.handlers = &wm_base_events
 		}
 	},
@@ -389,6 +389,15 @@ toplevel_events := wl.Xdg_Toplevel_Events {
 			fmt.sbprintf(&b, "%v", wl.Xdg_Toplevel_State(u32(st)))
 		}
 		emit("configure %d %d [%s]", width, height, strings.to_string(b))
+	},
+	wm_capabilities = proc(obj: ^wl.Object, capabilities: []u8) {
+		b := strings.builder_make(context.temp_allocator)
+		for i := 0; i + 4 <= len(capabilities); i += 4 {
+			c := (^u32le)(&capabilities[i])^
+			if i > 0 { strings.write_byte(&b, ',') }
+			fmt.sbprintf(&b, "%v", wl.Xdg_Toplevel_Wm_Capabilities(u32(c)))
+		}
+		emit("wm_capabilities [%s]", strings.to_string(b))
 	},
 	close = proc(obj: ^wl.Object) {
 		emit("close")

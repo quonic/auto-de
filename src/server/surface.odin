@@ -462,6 +462,10 @@ Content_Diff :: struct {
 	after:   u64,         // hash of `changed` after the commit
 }
 
+// Reused for every dmabuf commit (single thread).
+@(private = "file")
+dmabuf_scratch: [dynamic]u8
+
 buffer_copy_to_image :: proc(b: ^Buffer, img: ^render.Image) -> (Content_Diff, bool) {
 	switch b.kind {
 	case .Single_Pixel:
@@ -483,10 +487,17 @@ buffer_copy_to_image :: proc(b: ^Buffer, img: ^render.Image) -> (Content_Diff, b
 		}
 		return copy_pixels(p.data, b, img), true
 	case .Dmabuf:
+		// The map is often uncached GPU memory, where the CPU reads 4-byte loads at a
+		// few MB/s (over 500 ms for a 1000x700 buffer on amdgpu). One bulk copy uses
+		// wide sequential loads; the per-pixel work then reads cached memory.
+		n := b.stride * (b.height - 1) + b.width * 4
+		resize(&dmabuf_scratch, n)
 		dmabuf_sync(b, true)
-		diff := copy_pixels(b.dmabuf_map, b, img)
+		copy(dmabuf_scratch[:], b.dmabuf_map[b.offset:][:n])
 		dmabuf_sync(b, false)
-		return diff, true
+		view := b^
+		view.offset = 0
+		return copy_pixels(raw_data(dmabuf_scratch), &view, img), true
 	}
 	return {}, false
 }

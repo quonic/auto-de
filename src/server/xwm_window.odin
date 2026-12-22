@@ -898,14 +898,20 @@ xwm_client_message :: proc(conn: ^x11.Connection, e: x11.Client_Message_Event) {
 	case B[._NET_WM_MOVERESIZE]:
 		// The root position (d[0], d[1]; X units) is not used: the move or resize
 		// starts at the pointer, which is where the client saw the press.
+		// A CANCEL while the button is still down is ignored: the grab takes the
+		// pointer from Xwayland, which then reports a release to the app, and GTK
+		// answers that with CANCEL. The grab ends on the real release anyway.
 		MOVE :: 8
 		CANCEL :: 11
 		dir := d[2]
+		if srv.debug {
+			log("xwm: window 0x%x _NET_WM_MOVERESIZE %d, buttons down %d", xw.xid, dir, len(seat.buttons_down))
+		}
 		if dir < 8 {
 			shell_begin_resize(w, MOVERESIZE_EDGES[dir])
 		} else if dir == MOVE {
 			shell_begin_move(w)
-		} else if dir == CANCEL && shell.grab_window == w.id && (shell.grab == .Move || shell.grab == .Resize) {
+		} else if dir == CANCEL && len(seat.buttons_down) == 0 && shell.grab_window == w.id && (shell.grab == .Move || shell.grab == .Resize) {
 			shell.grab = .None
 		}
 	case A[._NET_ACTIVE_WINDOW]:

@@ -19,9 +19,11 @@ recordings have the physical size too. See [HiDPI](USAGE.md#hidpi-output-scale).
 
 A session can have several outputs (`--output`, see [Multiple outputs](USAGE.md#multiple-outputs)).
 They share one coordinate space: each output is a rectangle in it, the layout starts at (0, 0),
-and the primary output is the first one, with the taskbar. Coordinates never depend on the output a window is on.
-Outputs can be added, removed and changed while the session runs (see
-[Output hotplug](#output-hotplug)).
+and the primary output is the first one, with the taskbar. Coordinates never depend on the
+output a window is on. A screenshot or recording without `output`, `window_id` or `region`
+covers the whole layout, at the highest scale of its outputs: with two 1920x1080 outputs at 2 it
+is 7680x2160, so pass `output` to look at one. Outputs can be added, removed and changed while
+the session runs (see [Output hotplug](#output-hotplug)).
 
 - [Screen and state](#screen-and-state)
 - [Mouse](#mouse)
