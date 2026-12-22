@@ -924,11 +924,7 @@ xwm_configure_request :: proc(conn: ^x11.Connection, e: x11.Configure_Request_Ev
 		ext := xw.extents
 		nw := logical_from_x((m & x11.CONFIG_WIDTH != 0 ? int(e.width) : xw.width) - ext.l - ext.r)
 		nh := logical_from_x((m & x11.CONFIG_HEIGHT != 0 ? int(e.height) : xw.height) - ext.t - ext.b)
-		nw = max(nw, w.min_w, 1)
-		nh = max(nh, w.min_h, 1)
-		if w.max_w > 0 { nw = min(nw, w.max_w) }
-		if w.max_h > 0 { nh = min(nh, w.max_h) }
-		w.req_w, w.req_h = nw, nh
+		w.req_w, w.req_h = window_limit_size(w, nw, nh)
 	}
 	xwm_window_configure(xw, true)
 }

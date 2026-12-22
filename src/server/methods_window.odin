@@ -163,8 +163,7 @@ method_window_resize :: proc(req: ^Request) {
 	if w.maximized {
 		w.maximized = false
 	}
-	w.req_w = width
-	w.req_h = height
+	w.req_w, w.req_h = window_limit_size(w, width, height)
 	window_configure(w)
 	reply_ok(req)
 }

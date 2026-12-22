@@ -154,7 +154,7 @@ All of these take `window_id`.
 | `maximize` | | *ok* |
 | `restore` | | *ok*. Ends fullscreen, un-maximizes and focuses. Use it on a minimized window to show it again |
 | `move` | `x`, `y`, or `output` with `x?`, `y?` | The window, as in `get_state`. `x`, `y`: new top-left of the outer frame. With `output`, the window moves to that output: `x`, `y` are relative to the output's top-left corner, and without them the window keeps its position relative to its output, clamped to the new output's work area. A maximized or fullscreen window stays maximized or fullscreen on the new output |
-| `resize` | `width`, `height` | *ok*. Asks for a new content size. The app picks the final size, so check `get_state` after it redraws. X11 windows get the size at once (within their size hints) |
+| `resize` | `width`, `height` | *ok*. Asks for a new content size, kept within the window's minimum and maximum size. The app picks the final size, so check `get_state` after it redraws. X11 windows get the size at once |
 
 ## Apps
 

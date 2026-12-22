@@ -90,7 +90,7 @@ TOOLS := []Tool {
 		`{"type":"object","properties":{"window_id":{"type":"integer"},"action":{"type":"string","enum":["focus","close","minimize","maximize","restore"]}},"required":["window_id","action"]}`},
 	{"move_window", "move", "Move a window so its outer frame's top-left is at x/y. With output, move it to that output: x/y are then optional and relative to the output's top-left (default: the same position relative to its output, kept inside the new one); a maximized or fullscreen window stays so there.",
 		`{"type":"object","properties":{"window_id":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"},"output":{"type":"string","description":"Output name from get_state.outputs"}},"required":["window_id"]}`},
-	{"resize_window", "resize", "Ask a window to resize its content area. The app decides the final size; check get_state.",
+	{"resize_window", "resize", "Ask a window to resize its content area (kept within its minimum and maximum size). The app decides the final size; check get_state.",
 		`{"type":"object","properties":{"window_id":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["window_id","width","height"]}`},
 	{"wait_for_window", "wait_for_window",
 		"Wait until a mapped window matches title and/or app_id (match: contains (default), exact or regex). Returns the window.",
