@@ -59,6 +59,8 @@ APP_ENV := []string {
 	"_JAVA_AWT_WM_NONREPARENTING=1",
 	"XDG_CURRENT_DESKTOP=AutoDE",
 	"XDG_SESSION_TYPE=wayland",
+	// GTK 4 defaults to Vulkan, whose linear dmabufs the CPU cannot map on some drivers (amdgpu)
+	"GSK_RENDERER=gl",
 }
 
 // Toolkit settings for `launch x11=true` (they replace APP_ENV entries).
@@ -73,7 +75,7 @@ X11_APP_ENV := []string {
 
 // Variables removed from the inherited environment.
 STRIP_ENV := []string {
-	"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "GDK_BACKEND", "QT_QPA_PLATFORM",
+	"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "GDK_BACKEND", "GSK_RENDERER", "QT_QPA_PLATFORM",
 	"SDL_VIDEODRIVER", "CLUTTER_BACKEND", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE",
 	"XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
 	// leaked from whatever launched autode (IDEs, launchers, terminals)
