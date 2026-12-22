@@ -5,7 +5,7 @@ Tested on Fedora 45 (AMD GPU, Mesa radeonsi) with `autode run` headless.
 | App | Toolkit | Renders via | Decorations | Notes |
 |-----|---------|-------------|-------------|-------|
 | gtk3-demo | GTK 3 | wl_shm | client (CSD) | Header-bar drag moves the window (paced `mouse_drag`); popup menus positioned correctly |
-| adwaita-1-demo | GTK 4.24 + libadwaita | linux-dmabuf (GPU) | client (CSD) | Needs `GSK_RENDERER=gl` (or `cairo`) in `launch` env: the default Vulkan renderer fails, see [known limitations](#known-limitations) |
+| adwaita-1-demo | GTK 4.24 + libadwaita | linux-dmabuf (GPU) | client (CSD) | Runs with GTK's GL renderer: `launch` sets `GSK_RENDERER=gl`, because the default Vulkan renderer fails, see [known limitations](#known-limitations) |
 | KWrite / Kate | Qt 6 | wl_shm | server | Typing, copy/paste via clipboard both directions, drag-and-drop of text and files (from Dolphin or `drop`) |
 | Konsole | Qt 6 | wl_shm | server | |
 | Alacritty | winit + EGL | linux-dmabuf (GPU) | server | Linear dmabufs; `LIBGL_ALWAYS_SOFTWARE=1` forces wl_shm |
@@ -187,5 +187,6 @@ Found and fixed during these checks (all of them also with one output):
 - **GTK 4's Vulkan renderer** (the default in GTK 4.24) allocates linear dmabufs that the CPU
   cannot map on the test machine (amdgpu: `mmap` fails with `EPERM`), so autode disconnects
   the app (`dmabuf import failed: mmap failed: EPERM` in the log, `Lost connection to Wayland
-  compositor` from the app). Launch GTK 4 apps with `"env": {"GSK_RENDERER": "gl"}` (or
-  `cairo`; `ngl` is the old name of `gl`).
+  compositor` from the app). `launch` therefore sets `GSK_RENDERER=gl`; `launch` env can set
+  another renderer (`cairo`, `vulkan`). A GTK 4 app that is not started with `launch` needs
+  the variable in its own environment.

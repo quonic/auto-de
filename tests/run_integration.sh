@@ -275,6 +275,12 @@ state_is "d['drag'] is None and d['last_drop']['source'] == 'automation' and d['
 ctl close window_id=$SWIN >/dev/null
 ctl close window_id=$DWIN >/dev/null
 
+echo "test: launch sets GSK_RENDERER=gl, env overrides it"
+EPID=$(launch_pid '{"command":["sh","-c","env | grep ^GSK_RENDERER="]}')
+wait_output "$EPID" '"GSK_RENDERER=gl\\n"' || fail "launched apps do not get GSK_RENDERER=gl"
+EPID=$(launch_pid '{"command":["sh","-c","env | grep ^GSK_RENDERER="],"env":{"GSK_RENDERER":"cairo"}}')
+wait_output "$EPID" '"GSK_RENDERER=cairo\\n"' || fail "launch env does not override GSK_RENDERER"
+
 echo "test: wait_for_idle ignores blinking carets, not animations"
 ctl launch "{\"command\":[\"$CLIENT\",\"--blink\",\"150\",\"--title\",\"Blink\",\"--size\",\"120x80\"]}" >/dev/null
 ctl wait_for_window title=Blink >/dev/null || fail "blink window"

@@ -167,6 +167,9 @@ autode ctl launch '{"command":["./myapp"],"cwd":"/src/myapp","env":{"MYAPP_DEBUG
   (`GDK_BACKEND`, `QT_QPA_PLATFORM`, `SDL_VIDEODRIVER`, `MOZ_ENABLE_WAYLAND`, ...). `DISPLAY`
   and `XAUTHORITY` are removed, unless the session runs with `--xwayland`: then `DISPLAY`
   points to its X display.
+- `GSK_RENDERER=gl` is set too, because GTK 4's default Vulkan renderer does not work here on
+  some drivers (see [known limitations](COMPATIBILITY.md#known-limitations)). A value from the
+  environment of `autode run` is ignored; `env` overrides it.
 - `x11: true` runs the app as an X11 client (needs `--xwayland`), see
   [X11 apps](#x11-apps-xwayland).
 - `isolate_home: true` (or `autode run --isolate-home`) gives the app a fresh, empty `HOME`, so
