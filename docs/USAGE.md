@@ -222,7 +222,8 @@ autode run --output 1280x1024+0+0 --output 1920x1080+1280+0 &   # explicit posit
 - All outputs share one coordinate space, so `get_state`, `mouse_*`, `move` and `region` work
   as with one output. `get_state.outputs` lists the outputs, and each window has the `output`
   that holds the largest part of its frame.
-- Every output has the same scale for now (`--scale`); `@N` must be equal to it.
+- Each output can have its own scale: `--output 1920x1080 --output 1280x720@2` (`@N`, or
+  `scale =` in `[output.N]`; without it, `--scale`). See [Mixed scales](#mixed-scales) below.
 - Each output is a `wl_output` (and `zxdg_output_v1`) for the apps. Surfaces get
   `wl_surface.enter` and `leave` as they move over outputs. X11 apps see one RandR monitor per
   output on an X screen that covers the whole layout.
@@ -251,6 +252,27 @@ A screenshot or recording without `window_id`, `region` or `output` covers the w
 black where no output is. `wait_for_change` and `wait_for_stable` take `output` too.
 With `--nested`, each output has its own window on your desktop (see
 [Watch or take over a session](#watch-or-take-over-a-session)).
+
+<a id="mixed-scales"></a>**Mixed scales.** With outputs of different scales, as with a laptop
+panel next to an external monitor, a window renders at the scale of its main output (the one
+with the largest part of its frame). When it moves to an output of another scale, the app gets
+the new `preferred_buffer_scale` (when `ceil(scale)` changes) and
+`wp_fractional_scale_v1.preferred_scale`, and should draw again. A window across two outputs is
+drawn by each output at its own scale from the same buffer: sharp on its main output, magnified
+or reduced on the other.
+
+```sh
+autode run --output 1280x720 --output 1280x720@2 --clock 12:00 &
+autode ctl move window_id=2 output=AUTODE-2               # the app now renders at 2
+autode ctl set_scale scale=1.5 output=AUTODE-2            # one output's scale
+autode ctl --out all.png screenshot                       # at 2: AUTODE-1 magnified 2x
+```
+
+A capture over several scales has the highest one; the parts from the other outputs are
+magnified nearest-neighbour (the same bytes in every run). `screenshot output=AUTODE-1` has that
+output's scale. X11 apps in the default (magnified) mode work at mixed scales; X native mode
+(`--xwayland-native`) needs one scale on every output and refuses to start otherwise
+(`X native mode needs one scale on all outputs`).
 
 **Plugging outputs in and out.** To test how an app handles a monitor that appears, goes away
 or changes size while it runs:

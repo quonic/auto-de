@@ -95,7 +95,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 - xdg-shell: wm_base ping/pong, toplevel configure/ack, min/max size, maximize/minimize/fullscreen requests, popups with a simplified positioner (anchor/gravity plus flip/slide constraint adjustment inside the output), popup grabs.
 - xdg-decoration: prefer server-side, so we draw Win95-style frames. Apps with their own decorations (GTK) still get a taskbar entry, focus, and a thin focus frame.
 - wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop between Wayland apps (version 3: actions, icons, finish) and `drop` from automation (`dnd.odin`).
-- Output: one or more wl_outputs in one logical space, 60 Hz, added, removed and changed from the control API (Milestone 11). Scale 1 to 4, integer or fractional (Milestone 10), the same for every output until 11.6.
+- Output: one or more wl_outputs in one logical space, 60 Hz, added, removed and changed from the control API (Milestone 11). Scale 1 to 4, integer or fractional (Milestone 10), per output (11.6).
 
 **Input**
 - No libinput. All input is either injected by automation or forwarded from the host (nested mode).
@@ -1320,24 +1320,47 @@ Notes on what was built:
 
 #### 11.6 Mixed DPI (a scale per output)
 
-- [ ] `@SCALE` per output in `--output` and `[output.N] scale=`. `output_add{scale}`.
-- [ ] Per-surface scale from the main output: `wl_surface.preferred_buffer_scale` and
+- [x] `@SCALE` per output in `--output` and `[output.N] scale=`. `output_add{scale}`.
+- [x] Per-surface scale from the main output: `wl_surface.preferred_buffer_scale` and
       `wp_fractional_scale_v1.preferred_scale` are sent again when the main output changes
       to one with another scale. `wl_output.scale` per output. `client_buffer_scale` takes
       the surface.
-- [ ] A window that spans outputs: each output draws its part at its own scale from the same
+- [x] A window that spans outputs: each output draws its part at its own scale from the same
       buffer (1:1, magnified or reduced, as in 10.x).
-- [ ] Captures over mixed scales composed at the highest scale (see above). MCP screenshots
+- [x] Captures over mixed scales composed at the highest scale (see above). MCP screenshots
       with `logical` stay at the logical size.
-- [ ] `set_scale{scale, output?}`: without `output`, every output; with it, one output.
-- [ ] Xwayland, magnified mode: the X screen stays logical, each output magnifies X windows at
+- [x] `set_scale{scale, output?}`: without `output`, every output; with it, one output.
+- [x] Xwayland, magnified mode: the X screen stays logical, each output magnifies X windows at
       its own scale (this comes from per-output rendering). X native mode needs one scale on
       every output: `--xwayland-native` with mixed scales fails at startup, and a change that
       makes the scales mixed is refused (`X native mode needs one scale on all outputs`).
-- [ ] Nested: each host window takes the buffer scale or viewport of its output.
-- [ ] Tests: outputs at 1 and 2, then 1 and 1.5. `test_client --scale` follows the preferred
+- [x] Nested: each host window takes the buffer scale or viewport of its output.
+- [x] Tests: outputs at 1 and 2, then 1 and 1.5. `test_client --scale` follows the preferred
       scale when moved between outputs (it prints the new value and redraws); goldens of a
       window that spans both outputs and of a whole-desktop capture; `set_scale{output}`.
+
+Notes on what was built:
+
+- `Surface.main_output` is set in `outputs_sweep`: a window's main output (largest part of its
+  frame) for the window and all its subsurfaces, a popup's own main output, the pointer's
+  output for the cursor and the drag icon. A surface that is not shown keeps it. A surface
+  that was never shown renders at the scale of the output with the pointer (where a new
+  window opens). `surface_scale120(s)` is its scale.
+- `surface_rescale(s)` sends `preferred_buffer_scale` and `preferred_scale` again when the value
+  differs from the one the surface got last (`told_buffer_scale`, `told_fractional`). It runs
+  when the main output changes and after `set_scale`, which replaces the per-surface
+  bookkeeping of 10.4 and `fractional_scale_send_all`.
+- `capture_copy` places each output at the capture scale (`to_phys_rect(o.rect, scale)`) and
+  maps capture pixel d to the output's pixel `floor(d * o.scale / scale)`: a 2x2 block per
+  pixel at 1 → 2, an uneven nearest-neighbour pattern at 1 → 1.5.
+- The layout rules no longer require one scale. `output_add {scale}` is in the MCP tool too.
+- X native mode: mixed scales at startup and an `output_add` with another scale fail with
+  `X native mode needs one scale on all outputs` (`set_scale` was already refused there).
+- Nested: nothing new was needed for fit mode (each view's image buffer is its output's
+  framebuffer); `nested_init` and `output_add` check each output's scale for the fallback.
+  `nested_rebuild` is gone (`change_scale` calls `nested_output_changed` per output).
+- The integration tests for Xwayland with two outputs and for nested views now run with the
+  second output at scale 2, with the same logical results.
 
 #### 11.7 Compatibility and docs
 

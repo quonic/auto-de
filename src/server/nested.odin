@@ -150,9 +150,11 @@ nested_init :: proc(interactive, single: bool) -> bool {
 		return false
 	}
 	nested.fit = nested.viewporter != nil && nested.subcompositor != nil
-	if err := nested_check_scale(primary_output().scale120); err != "" {
-		log("%s", err)
-		return false
+	for o in srv.outputs {
+		if err := nested_check_scale(o.scale120); err != "" {
+			log("%s", err)
+			return false
+		}
 	}
 	for o in srv.outputs {
 		if !nested_view_open(o) {
@@ -350,13 +352,6 @@ nested_output_changed :: proc(o: ^Output) {
 		wl.wl_surface_commit(v.surface) // the new size applies with the next buffer
 	}
 	v.last_frame = max(u64) // force a present
-}
-
-// The scale changed (set_scale): every view.
-nested_rebuild :: proc() {
-	for v in nested.views {
-		nested_output_changed(v.output)
-	}
 }
 
 // Without fit: the window has the output's logical size; a physical buffer with buffer

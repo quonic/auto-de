@@ -21,6 +21,9 @@ import "core:strings"
 import "autode:render"
 
 // X native mode is on (whatever the scale). set_scale (10.5) refuses in this mode.
+// X native mode sizes one X screen in physical pixels of one scale.
+X_NATIVE_ONE_SCALE :: "X native mode needs one scale on all outputs"
+
 xwayland_native :: proc() -> bool {
 	return srv.xwayland_native
 }

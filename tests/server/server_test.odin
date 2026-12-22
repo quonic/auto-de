@@ -154,6 +154,7 @@ output_helpers :: proc(t: ^testing.T) {
 	srv := &server.srv
 	saved := srv.outputs
 	srv.outputs = nil
+	server.output_number = 0 // names from AUTODE-1
 	defer {
 		for o in srv.outputs {
 			server.output_destroy(o)
@@ -200,6 +201,27 @@ output_helpers :: proc(t: ^testing.T) {
 	testing.expect_value(t, server.output_phys_rect(c), render.Rect{482, 720, 481, 360})
 	testing.expect_value(t, c.phys_w, 481)
 	testing.expect_value(t, c.fb.width, 481)
+	// Mixed scales: start over with a scale-1 and a scale-2 output.
+	for o in srv.outputs {
+		server.output_destroy(o)
+	}
+	clear(&srv.outputs)
+	a = server.output_create({0, 0, 4, 4}, 120)
+	b = server.output_create({4, 0, 4, 4}, 240)
+	for &p, i in a.fb.pixels { p = 0xff000000 | u32(i) }
+	for &p, i in b.fb.pixels { p = 0xff100000 | u32(i) }
+	testing.expect_value(t, server.capture_scale120({0, 0, 8, 4}), 240)
+	// At scale 2 every pixel of the scale-1 output is a 2x2 block; the scale-2 output is 1:1.
+	img, pa = server.capture_image({0, 0, 8, 4}, 240, context.temp_allocator)
+	testing.expect_value(t, pa, render.Rect{0, 0, 16, 8})
+	for y in 0 ..< 8 {
+		for x in 0 ..< 8 {
+			testing.expect_value(t, px(img, x, y), 0xff000000 | u32((y / 2) * 4 + x / 2))
+			testing.expect_value(t, px(img, 8 + x, y), 0xff100000 | u32(y * 8 + x))
+		}
+	}
+	// A capture of the scale-1 output alone keeps its scale.
+	testing.expect_value(t, server.capture_scale120({0, 0, 4, 4}), 120)
 }
 
 @(test)
@@ -218,8 +240,10 @@ output_layout_rules :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "the layout must start at x 0 and y 0")
 	_, _, err = server.output_layout({S{w = 640, h = 480}, S{w = 320, h = 240, x = -320, has_pos = true}}, 120)
 	testing.expect_value(t, err, "AUTODE-2: position must not be negative")
-	_, _, err = server.output_layout({S{w = 640, h = 480, scale120 = 240}, S{w = 320, h = 240}}, 120)
-	testing.expect_value(t, err, "mixed output scales not supported yet")
+	_, scales, err = server.output_layout({S{w = 640, h = 480, scale120 = 240}, S{w = 320, h = 240}}, 120)
+	testing.expect_value(t, err, "") // a scale per output
+	testing.expect_value(t, scales[0], 240)
+	testing.expect_value(t, scales[1], 120)
 	// The hotplug check uses the outputs' real names (AUTODE-3 after AUTODE-2 was removed).
 	err = server.output_rules({{0, 0, 640, 480}, {200, 0, 320, 240}}, {120, 120}, {"AUTODE-1", "AUTODE-3"})
 	testing.expect_value(t, err, "AUTODE-3 overlaps AUTODE-1")
@@ -281,3 +305,4 @@ nested_fit :: proc(t: ^testing.T) {
 	testing.expect_value(t, server.nested_fit_rect(320, 240, 320, 240, 0), render.Rect{0, 0, 320, 240})    // no strip
 	testing.expect_value(t, server.nested_fit_rect(320, 240, 1, 25, 24), render.Rect{0, 24, 1, 1})         // never empty
 }
+

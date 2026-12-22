@@ -42,6 +42,10 @@ Surface :: struct {
 	entered:      Output_Set, // the outputs it got wl_surface.enter for (outputs_sweep)
 	want_outputs: Output_Set, // outputs_sweep scratch
 	preferred_sent: bool,     // preferred_buffer_scale/transform were sent (first enter)
+	main_output:  ^Output,    // the output whose scale it renders at (outputs_sweep; nil: not shown yet)
+	want_main:    ^Output,    // outputs_sweep scratch
+	told_buffer_scale: int,   // the preferred_buffer_scale it got last (0: none)
+	told_fractional:   int,   // the wp_fractional_scale_v1 preferred_scale it got last (0: none)
 
 	// buffer scale and viewport (pending -> current on commit)
 	p_scale:      int,
