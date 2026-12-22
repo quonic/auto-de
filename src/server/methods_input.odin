@@ -133,6 +133,20 @@ method_mouse_drag :: proc(req: ^Request) {
 	duration, has_duration := param_int(req, "duration_ms")
 	if !has_duration { duration = 300 }
 	step_ms := max(duration / (steps + 2), 0)
+	// Pressed at the end of the path, not before the press: Shift or Ctrl with a
+	// press changes the selection in most apps instead of starting a drag.
+	mods: []u32
+	if combo, has_mods := param_string(req, "drop_modifiers"); has_mods {
+		parsed: bool
+		mods, parsed = parse_combo(combo)
+		for k in mods {
+			if modifier_bit(k) == 0 { parsed = false }
+		}
+		if !parsed {
+			reply_error(req, fmt.tprintf("drop_modifiers must be modifier keys, not %q", combo))
+			return
+		}
+	}
 	j := job_begin(req)
 	job_move(j, x1, y1)
 	job_button(j, button, true)
@@ -142,7 +156,16 @@ method_mouse_drag :: proc(req: ^Request) {
 		job_move(j, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
 		job_wait(j, step_ms)
 	}
+	for k in mods {
+		job_key(j, k, true)
+	}
+	if len(mods) > 0 {
+		job_wait(j, max(step_ms, 50)) // the app reacts to the new action
+	}
 	job_button(j, button, false)
+	#reverse for k in mods {
+		job_key(j, k, false)
+	}
 	job_submit(j)
 }
 

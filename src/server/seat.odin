@@ -33,6 +33,7 @@ Seat :: struct {
 	pointer_focus:  ^Surface,     // surface under the pointer (or grabbed)
 	buttons_down:   [dynamic]u32,
 	grab_surface:   ^Surface,     // implicit grab while a button is held
+	drag_leftover:  bool,         // a drag ended with buttons held: no client gets the pointer until they are released
 	cursor_surface: ^Surface,     // client-provided cursor image (nil = default arrow)
 	cursor_hot_x:   int,
 	cursor_hot_y:   int,
@@ -339,6 +340,9 @@ pointer_move_to :: proc(x, y: f64) {
 		drag_update() // the drag has the pointer (dnd.odin)
 		return
 	}
+	if seat.drag_leftover {
+		return
+	}
 	target := seat.grab_surface
 	if target == nil {
 		target = surface_at(seat.px, seat.py)
@@ -363,7 +367,7 @@ pointer_button :: proc(button: u32, pressed: bool) {
 			if b == button { return }
 		}
 		append(&seat.buttons_down, button)
-		if drag.kind != .None {
+		if drag.kind != .None || seat.drag_leftover {
 			return // other buttons do nothing during a drag
 		}
 		if menu := xwm_menu_outside_click(); menu != nil {
@@ -396,6 +400,13 @@ pointer_button :: proc(button: u32, pressed: bool) {
 			}
 		}
 		if !found { return }
+		if seat.drag_leftover {
+			if len(seat.buttons_down) == 0 {
+				seat.drag_leftover = false
+				pointer_refresh()
+			}
+			return
+		}
 		if drag.kind == .Pointer {
 			if len(seat.buttons_down) == 0 {
 				drag_drop()
@@ -535,6 +546,11 @@ keyboard_key :: proc(key: u32, pressed: bool) {
 		for k in seat.keys_down {
 			if k == key { return }
 		}
+		if key == KEY_ESC && drag.kind != .None {
+			// Not in keys_down, so its release is ignored too.
+			drag_cancel()
+			return
+		}
 		append(&seat.keys_down, key)
 	} else {
 		found := false
@@ -581,6 +597,7 @@ keyboard_key :: proc(key: u32, pressed: bool) {
 	}
 	if old_dep != seat.mods_depressed || old_lock != seat.mods_locked {
 		send_modifiers()
+		drag_modifiers_changed()
 	}
 }
 
@@ -623,7 +640,7 @@ pointer_refresh :: proc() {
 		drag_refresh()
 		return
 	}
-	if seat.grab_surface != nil {
+	if seat.grab_surface != nil || seat.drag_leftover {
 		return
 	}
 	pointer_set_focus(surface_at(seat.px, seat.py))

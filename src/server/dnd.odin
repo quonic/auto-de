@@ -12,6 +12,9 @@ package server
 // After a drop the offer can still receive until the target calls finish (or
 // destroys the offer), and the source then gets dnd_finished.
 //
+// Keys during a drag: Shift asks for move and Ctrl for copy, if both sides
+// support it (dnd_negotiate). Escape cancels the drag and reaches no client.
+//
 // A drag without a source stays inside its client: only the origin client's
 // surfaces get enter/motion/leave/drop.
 //
@@ -154,8 +157,32 @@ drag_end :: proc() {
 	drag.icon = nil
 	drag.focus = nil
 	clear(&drag.offers)
-	if kind == .Pointer && len(seat.buttons_down) == 0 {
-		pointer_set_focus(surface_at(seat.px, seat.py))
+	if kind == .Pointer {
+		if len(seat.buttons_down) == 0 {
+			pointer_set_focus(surface_at(seat.px, seat.py))
+		} else {
+			// Ended early (Escape, or the source is gone): no client gets the
+			// release of a button whose press it did not see.
+			seat.drag_leftover = true
+		}
+	}
+}
+
+// End the drag without a drop.
+drag_cancel :: proc() {
+	src := drag.source
+	drag_send_leave()
+	drag_record(src, "cancelled")
+	drag_end()
+	if src != nil {
+		source_dnd_cancelled(src)
+	}
+}
+
+// Shift or Ctrl changed: the action may change with it.
+drag_modifiers_changed :: proc() {
+	for o in drag.offers {
+		dnd_negotiate(o)
 	}
 }
 
@@ -231,12 +258,7 @@ drag_drop :: proc() {
 	f := drag.focus
 	ok := f != nil && drag_reaches(f.obj.conn) && (src == nil || (src.accepted && src.action != 0))
 	if !ok {
-		drag_send_leave()
-		drag_record(src, "cancelled")
-		drag_end()
-		if src != nil {
-			source_dnd_cancelled(src)
-		}
+		drag_cancel()
 		return
 	}
 	for d in selection.devices {
@@ -400,7 +422,18 @@ dnd_offer_create :: proc(device: ^wl.Object, src: ^Data_Source) -> ^wl.Object {
 	return obj
 }
 
-// Pick the action from what the source offers and the target wants.
+// The action the held modifiers ask for, 0 = none. Both keys together mean
+// "link" elsewhere, which Wayland does not have.
+drag_modifier_action :: proc(mods: u32) -> u32 {
+	switch mods & (MOD_SHIFT | MOD_CTRL) {
+	case MOD_SHIFT: return DND_MOVE
+	case MOD_CTRL: return DND_COPY
+	}
+	return 0
+}
+
+// Pick the action from what the source offers, the target wants and the user
+// asks for with a modifier.
 dnd_negotiate :: proc(o: ^Dnd_Offer) {
 	src := o.source
 	if src == nil {
@@ -411,8 +444,11 @@ dnd_negotiate :: proc(o: ^Dnd_Offer) {
 		action = DND_COPY
 	} else {
 		avail := o.actions & src.dnd_actions
+		// After the drop only the target decides (it resolves "ask").
+		wanted := o.dropped ? 0 : drag_modifier_action(seat.mods_depressed)
 		switch {
 		case avail == 0: action = 0
+		case wanted & avail != 0: action = wanted
 		case o.preferred & avail != 0: action = o.preferred
 		case avail & DND_COPY != 0: action = DND_COPY
 		case avail & DND_MOVE != 0: action = DND_MOVE

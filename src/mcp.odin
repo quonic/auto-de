@@ -26,7 +26,7 @@ Each output can have its own scale (set_scale with output): a window renders at 
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
 instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text types any Unicode text.
-Drag-and-drop between Wayland apps works with drag (paced press, move, release); get_state.last_drop tells whether the target took it.
+Drag-and-drop between Wayland apps works with drag (paced press, move, release); get_state.last_drop tells whether the target took it. press_key esc cancels a drag held with mouse_button.
 drop drops text, files or other data from outside onto a window, as if dragged from a file manager.
 A session can have several outputs (monitors) side by side in one coordinate space: get_state.outputs lists them (name AUTODE-1 ..., x, y,
 width, height, scale; the first is the primary, with the taskbar) and each window's output. New windows open on the output under the pointer.
@@ -66,8 +66,8 @@ TOOLS := []Tool {
 		"Press or release a mouse button without moving (for custom drag sequences). action is \"down\" or \"up\".",
 		`{"type":"object","properties":{"action":{"type":"string","enum":["down","up"]},` + BUTTON_PROP + `},"required":["action"]}`},
 	{"drag", "mouse_drag",
-		"Press at (x1,y1), move smoothly to (x2,y2) over duration_ms, release. Works for moving windows by their title bar, sliders, selections, and drag-and-drop within or between apps (check get_state.last_drop afterwards; raise steps/duration_ms if the app needs time to start its drag).",
-		`{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},` + BUTTON_PROP + `,"steps":{"type":"integer","description":"Default 10"},"duration_ms":{"type":"integer","description":"Default 300"}},"required":["x1","y1","x2","y2"]}`},
+		"Press at (x1,y1), move smoothly to (x2,y2) over duration_ms, release. Works for moving windows by their title bar, sliders, selections, and drag-and-drop within or between apps (check get_state.last_drop afterwards; raise steps/duration_ms if the app needs time to start its drag). drop_modifiers holds keys for the drop: \"shift\" moves, \"ctrl\" copies, if both apps support it.",
+		`{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},` + BUTTON_PROP + `,"steps":{"type":"integer","description":"Default 10"},"duration_ms":{"type":"integer","description":"Default 300"},"drop_modifiers":{"type":"string","description":"Modifier keys pressed at the end of the path and held during the release, e.g. shift"}},"required":["x1","y1","x2","y2"]}`},
 	{"scroll", "scroll",
 		"Scroll the mouse wheel by whole steps at the pointer (or x/y / target). dy>0 scrolls down, dx>0 scrolls right.",
 		`{"type":"object","properties":{` + POINT_PROPS + `,"dx":{"type":"integer"},"dy":{"type":"integer"}}}`},
