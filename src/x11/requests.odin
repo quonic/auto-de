@@ -513,6 +513,32 @@ ungrab_pointer :: proc(conn: ^Connection, time := CURRENT_TIME) -> u64 {
 	return req_end(conn, start, false)
 }
 
+Translate_Coordinates_Callback :: #type proc(conn: ^Connection, child: Window, x, y: i16, err: ^Error, data: rawptr)
+
+// Position in dst of a point in src, and the mapped child of dst it is in (or NONE).
+translate_coordinates :: proc(conn: ^Connection, src, dst: Window, x, y: i16, cb: Translate_Coordinates_Callback, data: rawptr = nil) -> u64 {
+	b := &conn.out_buf
+	start := req_begin(conn, OP_TRANSLATE_COORDINATES)
+	put_u32(b, src)
+	put_u32(b, dst)
+	put_u16(b, u16(x))
+	put_u16(b, u16(y))
+	seq := req_end(conn, start, true)
+	expect_reply(conn, seq, decode_translate_coordinates, rawptr(cb), data)
+	return seq
+}
+
+@(private)
+decode_translate_coordinates :: proc(conn: ^Connection, r: []u8, err: ^Error, cb: rawptr, data: rawptr) {
+	child: Window
+	x, y: i16
+	if r != nil {
+		child = get_u32(r, 8)
+		x, y = i16(get_u16(r, 12)), i16(get_u16(r, 14))
+	}
+	(Translate_Coordinates_Callback)(cb)(conn, child, x, y, err, data)
+}
+
 Get_Input_Focus_Callback :: #type proc(conn: ^Connection, focus: Window, revert_to: u8, err: ^Error, data: rawptr)
 
 // Also the cheapest request with a reply: use it as a sync point.

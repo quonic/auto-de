@@ -26,7 +26,7 @@ package server
 // it is in screenshots like any other surface. Its position only depends on the
 // pointer, so the output stays deterministic.
 //
-// Xwayland windows take no drops: X11 DnD (XDND) is not bridged to Wayland.
+// Drags to and from X11 windows are bridged in xwm_dnd.odin.
 
 import "core:fmt"
 import "core:strings"
@@ -43,6 +43,7 @@ Drag_Kind :: enum {
 	None,
 	Pointer,    // a client's drag, ends when the last button is released
 	Automation, // the drop method (Auto_Drop)
+	X11,        // an X client's drag, while it is not over an X window (xwm_dnd.odin)
 }
 
 Drag :: struct {
@@ -68,7 +69,7 @@ Dnd_Offer :: struct {
 
 // The last drop, for get_state.
 Last_Drop :: struct {
-	source:           string, // "wayland" | "automation"
+	source:           string, // "wayland" | "x11" | "automation"
 	source_window_id: u32,
 	target_window_id: u32,
 	mime:             string,
@@ -157,10 +158,10 @@ drag_end :: proc() {
 	drag.icon = nil
 	drag.focus = nil
 	clear(&drag.offers)
-	if kind == .Pointer {
+	if kind == .Pointer || kind == .X11 {
 		if len(seat.buttons_down) == 0 {
 			pointer_set_focus(surface_at(seat.px, seat.py))
-		} else {
+		} else if kind == .Pointer {
 			// Ended early (Escape, or the source is gone): no client gets the
 			// release of a button whose press it did not see.
 			seat.drag_leftover = true
@@ -184,13 +185,38 @@ drag_modifiers_changed :: proc() {
 	for o in drag.offers {
 		dnd_negotiate(o)
 	}
+	xdnd_out_update()
+}
+
+// The actions of the source changed (an X client asks for another one).
+drag_source_actions_changed :: proc() {
+	for o in drag.offers {
+		if o.obj.version >= 3 {
+			wl.wl_data_offer_send_source_actions(o.obj, drag.source.dnd_actions)
+		}
+		dnd_negotiate(o)
+	}
+}
+
+// The surface the drag is over. An X client's drag reaches X windows by itself.
+drag_target_at :: proc(x, y: f64) -> ^Surface {
+	s := surface_at(x, y)
+	if root := surface_root(s); drag.kind == .X11 && root != nil && root.xwl_window != nil {
+		return nil
+	}
+	return s
 }
 
 // The pointer moved, or what is under it changed.
 drag_update :: proc() {
-	target := surface_at(seat.px, seat.py)
+	if xdnd_out.drop_wanted {
+		return // released: the drag stays where it is until the target answers
+	}
+	target := drag_target_at(seat.px, seat.py)
 	if target != drag.focus {
 		drag_set_focus(target)
+	} else if xdnd_out.target != 0 && !xdnd_out.dropped {
+		xdnd_out_update()
 	} else if f := drag.focus; f != nil && drag_reaches(f.obj.conn) {
 		sx, sy := surface_local(f, seat.px, seat.py)
 		t := now_ms()
@@ -207,12 +233,13 @@ drag_update :: proc() {
 
 // Re-check the surface under the pointer without motion (windows moved).
 drag_refresh :: proc() {
-	if target := surface_at(seat.px, seat.py); target != drag.focus {
+	if target := drag_target_at(seat.px, seat.py); target != drag.focus && !xdnd_out.drop_wanted {
 		drag_set_focus(target)
 	}
 }
 
 drag_send_leave :: proc() {
+	xdnd_out_leave()
 	if f := drag.focus; f != nil && drag_reaches(f.obj.conn) {
 		for d in selections[.Clipboard].devices {
 			if d.conn == f.obj.conn {
@@ -238,6 +265,12 @@ drag_set_focus :: proc(s: ^Surface) {
 	if s == nil || !drag_reaches(s.obj.conn) {
 		return
 	}
+	if xw := xdnd_target(s); xw != nil {
+		if drag.source != nil {
+			xdnd_out_enter(xw, drag.source)
+		}
+		return
+	}
 	serial := next_serial()
 	sx, sy := surface_local(s, seat.px, seat.py)
 	for d in selections[.Clipboard].devices {
@@ -254,6 +287,10 @@ drag_set_focus :: proc(s: ^Surface) {
 
 // The last button was released (or the automation drop decided).
 drag_drop :: proc() {
+	if xdnd_out_undecided() {
+		xdnd_out_want_drop()
+		return
+	}
 	src := drag.source
 	f := drag.focus
 	ok := f != nil && drag_reaches(f.obj.conn) && (src == nil || (src.accepted && src.action != 0))
@@ -265,6 +302,9 @@ drag_drop :: proc() {
 		if d.conn == f.obj.conn {
 			wl.wl_data_device_send_drop(d)
 		}
+	}
+	if xdnd_out.target != 0 && !xdnd_out.dropped {
+		xdnd_out_drop()
 	}
 	for o in drag.offers {
 		o.dropped = true
@@ -279,12 +319,20 @@ drag_drop :: proc() {
 	}
 }
 
+drag_source_name :: proc() -> string {
+	#partial switch drag.kind {
+	case .Automation: return "automation"
+	case .X11: return "x11"
+	}
+	return "wayland"
+}
+
 drag_record :: proc(src: ^Data_Source, result: string) {
 	last_drop_source = nil
 	last_drop_set = true
 	delete(last_drop.mime)
 	last_drop = Last_Drop {
-		source = drag.kind == .Automation ? "automation" : "wayland",
+		source = drag_source_name(),
 		result = result,
 		action = "none",
 	}
@@ -323,6 +371,9 @@ source_set_accepted :: proc(src: ^Data_Source, mime: string) {
 	if src.kind == .Wayland && src.obj != nil {
 		wl.wl_data_source_send_target(src.obj, mime)
 	}
+	if src.kind == .X11 {
+		xdnd_in_send_status()
+	}
 }
 
 source_set_action :: proc(src: ^Data_Source, action: u32) {
@@ -332,6 +383,9 @@ source_set_action :: proc(src: ^Data_Source, action: u32) {
 	src.action = action
 	if src.kind == .Wayland && src.obj != nil {
 		wl.wl_data_source_send_action(src.obj, action)
+	}
+	if src.kind == .X11 {
+		xdnd_in_send_status()
 	}
 }
 
@@ -346,6 +400,7 @@ source_dnd_cancelled :: proc(src: ^Data_Source) {
 	case .Automation:
 		auto_drop_source_done(src, false)
 	case .X11:
+		xdnd_in_source_done(src, false)
 	}
 }
 
@@ -365,6 +420,7 @@ source_dnd_finished :: proc(src: ^Data_Source) {
 	case .Automation:
 		auto_drop_source_done(src, true)
 	case .X11:
+		xdnd_in_source_done(src, true)
 	}
 }
 
@@ -394,6 +450,9 @@ dnd_source_freed :: proc(src: ^Data_Source) {
 	}
 	if auto_drop.source == src {
 		auto_drop.source = nil
+	}
+	if xdnd_out.source == src {
+		xdnd_out.source = nil
 	}
 }
 
@@ -445,7 +504,11 @@ dnd_negotiate :: proc(o: ^Dnd_Offer) {
 	} else {
 		avail := o.actions & src.dnd_actions
 		// After the drop only the target decides (it resolves "ask").
-		wanted := o.dropped ? 0 : drag_modifier_action(seat.mods_depressed)
+		wanted: u32
+		if !o.dropped {
+			// An X client reads the modifiers itself.
+			wanted = src.kind == .X11 ? src.dnd_wanted : drag_modifier_action(seat.mods_depressed)
+		}
 		switch {
 		case avail == 0: action = 0
 		case wanted & avail != 0: action = wanted
@@ -555,6 +618,7 @@ drag_surface_destroyed :: proc(s: ^Surface) {
 		}
 		clear(&drag.offers)
 		drag.focus = nil
+		xdnd_out_target_lost()
 		if src := drag.source; src != nil {
 			source_set_accepted(src, "")
 			source_set_action(src, 0)
@@ -590,7 +654,7 @@ drag_draw_icon :: proc(cv: render.Canvas) {
 // ---------------------------------------------------------------------------
 
 Drag_Info :: struct {
-	source:           string, // "wayland" | "automation"
+	source:           string, // "wayland" | "x11" | "automation"
 	source_window_id: u32,
 	mimes:            []string,
 	actions:          []string,
@@ -604,7 +668,7 @@ drag_info :: proc() -> Maybe(Drag_Info) {
 		return nil
 	}
 	info: Drag_Info
-	info.source = drag.kind == .Automation ? "automation" : "wayland"
+	info.source = drag_source_name()
 	info.action = "none"
 	if w := window_of_surface(drag.origin); w != nil {
 		info.source_window_id = w.id
@@ -755,7 +819,7 @@ method_drop :: proc(req: ^Request) {
 		reply_error(req, fmt.tprintf("no window at %d,%d", int(x), int(y)))
 		return
 	}
-	has_device := false
+	has_device := xdnd_target(s) != nil
 	for d in selections[.Clipboard].devices {
 		if d.conn == s.obj.conn {
 			has_device = true
@@ -764,7 +828,7 @@ method_drop :: proc(req: ^Request) {
 	w := window_of_surface(s)
 	if !has_device {
 		if w != nil && window_backend_name(w) == "x11" {
-			reply_error(req, fmt.tprintf("window %d is an X11 window: X11 windows take no drops", w.id))
+			reply_error(req, fmt.tprintf("window %d is an X11 window that takes no drops (no XdndAware)", w.id))
 		} else {
 			reply_error(req, "the window at that point takes no drops (no wl_data_device)")
 		}
@@ -855,7 +919,7 @@ on_auto_drop_tick :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 			auto_drop_reply(false)
 			return
 		}
-		if src.accepted && src.action != 0 {
+		if src.accepted && src.action != 0 && !xdnd_out_undecided() {
 			auto_drop.mime = strings.clone(src.accepted_mime)
 			auto_drop.action = src.action
 			auto_drop.phase = .Finishing
@@ -864,7 +928,7 @@ on_auto_drop_tick :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 			return
 		}
 		if elapsed_ms >= auto_drop.timeout_ms {
-			drag_drop() // not accepted: cancels, auto_drop_source_done replies
+			drag_cancel() // auto_drop_source_done replies
 			return
 		}
 		if auto_drop.ticks == 1 {

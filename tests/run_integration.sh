@@ -1396,6 +1396,105 @@ PY
 	shadow_is 100 50 160 60 "a new margin and a new size at the same time"
 	ctl close window_id=$GWIN >/dev/null
 	wait_output "$XG" close || fail "window with a margin did not close"
+
+	echo "test: drag-and-drop between X and Wayland windows (XDND)"
+	# 120x80 windows; the content is at +4,+23 from the frame.
+	dnd_win() { # title x y client args...
+		local title=$1 x=$2 y=$3 client=$4; shift 4
+		DND_PID=$(launch_pid "$(python3 -I -c "import json,sys; print(json.dumps({'command': sys.argv[1:]}))" "$client" --title "$title" --size 120x80 "$@")")
+		ctl wait_for_window title="$title" match=exact timeout_ms=5000 >/dev/null || fail "window $title"
+		DND_WIN=$(win_id "$title")
+		ctl move window_id="$DND_WIN" x="$x" y="$y" >/dev/null
+	}
+	last_drop_is() { # source target mime action result
+		for _ in $(seq 40); do
+			state_is "d['drag'] is None and d['last_drop'] and [str(d['last_drop'][k]) for k in ('source', 'target_window_id', 'mime', 'action', 'result')] == '$1|$2|$3|$4|$5'.split('|')" && return
+			sleep 0.1
+		done
+		ctl get_state | grep -o '"last_drop":[^}]*}' >&2
+		fail "last_drop is not $*"
+	}
+	U8='text/plain;charset=utf-8'
+	dnd_win XSrc 10 10 "$X11CLIENT" --drag 'from x ✓'; XSRC=$DND_PID XSRC_W=$DND_WIN
+	dnd_win WSrc 10 200 "$CLIENT" --drag 'from wl ✓'; WSRC=$DND_PID
+	dnd_win XDst 300 200 "$X11CLIENT" --drop accept; XDST=$DND_PID XDST_W=$DND_WIN
+	dnd_win WDst 300 10 "$CLIENT" --drop accept; WDST=$DND_PID WDST_W=$DND_WIN
+	ctl wait_for_idle quiet_ms=200 >/dev/null
+
+	# X -> Wayland. While the button is down the X client keeps the pointer.
+	ctl mouse_down x=50 y=60 >/dev/null
+	wait_output "$XSRC" xdrag_start || fail "X client did not start its drag"
+	ctl mouse_move x=348 y=68 >/dev/null
+	ctl mouse_move x=350 y=70 >/dev/null
+	wait_output "$WDST" 'drop_enter .* text/plain;charset=utf-8,text/plain,UTF8_STRING,TEXT,STRING actions=1' || fail "Wayland target got no enter from an X drag"
+	wait_output "$XSRC" 'xdrag_status 1 copy' || fail "X source got no accepting status"
+	state_is "d['drag'] and d['drag']['source'] == 'x11' and d['drag']['source_window_id'] == $XSRC_W and d['drag']['target_window_id'] == $WDST_W and d['drag']['action'] == 'copy'" \
+		|| fail "get_state.drag of an X drag"
+	ctl app_output pid="$WDST" stream=stdout | grep -q pointer_enter && fail "the target got the pointer during an X drag"
+	ctl mouse_up >/dev/null
+	wait_output "$WDST" "drop_data $U8 from x ✓" || fail "Wayland target did not get the data of the X drag"
+	wait_output "$XSRC" 'xdrag_finished 1 copy' || fail "X source got no finished"
+	last_drop_is x11 "$WDST_W" "$U8" copy finished
+
+	# Shift is read by the X client: it asks for move.
+	ctl mouse_drag x1=50 y1=60 x2=350 y2=70 drop_modifiers=shift >/dev/null
+	wait_output "$XSRC" 'xdrag_finished 1 move' || fail "shift did not make an X drag a move"
+	last_drop_is x11 "$WDST_W" "$U8" move finished
+
+	# Nobody takes it on the desktop, and Escape is for the X client.
+	ctl mouse_drag x1=50 y1=60 x2=500 y2=380 >/dev/null
+	last_drop_is x11 0 '' none cancelled
+	ctl mouse_down x=50 y=60 >/dev/null
+	ctl mouse_move x=348 y=68 >/dev/null
+	wait_for '"drag":{' || fail "no X drag before escape"
+	ctl key combo=esc >/dev/null
+	last_drop_is x11 "$WDST_W" "$U8" copy cancelled
+	wait_output "$XSRC" 'key 1 pressed' || fail "the X client did not get escape during its drag"
+	ctl mouse_up >/dev/null
+	state_is "d['drag'] is None and d['pointer']['window_id'] == $WDST_W" || fail "pointer after a cancelled X drag"
+
+	# X -> X stays between the X clients, also past a minimized window that was on top.
+	dnd_win XTop 300 200 "$X11CLIENT" --drop accept; XTOP=$DND_PID
+	ctl minimize window_id="$DND_WIN" >/dev/null
+	ctl mouse_drag x1=50 y1=60 x2=350 y2=260 >/dev/null
+	wait_output "$XDST" 'xdrop_data UTF8_STRING from x ✓' || fail "X to X drop"
+	ctl app_output pid="$XTOP" stream=stdout | grep -q xdrop_enter && fail "a minimized X window got the drag"
+	last_drop_is x11 "$WDST_W" "$U8" copy cancelled   # not ours to see
+
+	# Wayland -> X.
+	ctl mouse_down x=50 y=260 >/dev/null
+	wait_output "$WSRC" drag_start || fail "Wayland client did not start its drag"
+	ctl mouse_move x=348 y=258 >/dev/null
+	ctl mouse_move x=350 y=260 >/dev/null
+	wait_output "$XDST" "xdrop_enter $U8,text/plain,UTF8_STRING,STRING,TEXT" || fail "X target got no enter from a Wayland drag"
+	wait_output "$XDST" 'xdrop_position 350 260 copy' || fail "X target got no position"
+	wait_output "$WSRC" 'drag_action 1' || fail "Wayland source got no action from the X target"
+	ctl key_down key=shift >/dev/null
+	wait_output "$XDST" 'xdrop_position 350 260 move' || fail "shift did not ask the X target for a move"
+	wait_output "$WSRC" 'drag_action 2' || fail "Wayland source got no move from the X target"
+	ctl mouse_up >/dev/null
+	ctl key_up key=shift >/dev/null
+	wait_output "$XDST" 'xdrop_data UTF8_STRING from wl ✓' || fail "X target did not get the data of the Wayland drag"
+	wait_output "$WSRC" drag_finished || fail "Wayland source got no finished from the X target"
+	last_drop_is wayland "$XDST_W" "$U8" move finished
+
+	# The drop method, and X targets that refuse or do not answer.
+	ctl drop '{"x":350,"y":260,"files":["/tmp/a b.txt"]}' | grep '"dropped":true' | grep -q '"finished":true' || fail "drop of a file onto an X window"
+	wait_output "$XDST" 'xdrop_data text/uri-list file:///tmp/a%20b.txt' || fail "X target did not get the file URI"
+	{ ctl drop x=50 y=60 text=no 2>&1 || true; } | grep -q 'takes no drops' || fail "drop onto an X window without XdndAware"
+	ctl close window_id="$XDST_W" >/dev/null
+	dnd_win XNo 300 200 "$X11CLIENT" --drop reject; XNO=$DND_PID
+	ctl drop x=350 y=260 text=no timeout_ms=300 | grep -q '"dropped":false' || fail "an X target that refuses got a drop"
+	wait_output "$XNO" xdrop_leave || fail "refusing X target got no leave"
+	ctl close window_id="$DND_WIN" >/dev/null
+	dnd_win XMute 300 200 "$X11CLIENT" --drop silent; XNO=$DND_PID
+	ctl mouse_drag x1=50 y1=260 x2=350 y2=260 >/dev/null
+	last_drop_is wayland "$DND_WIN" '' none cancelled
+	wait_output "$XNO" xdrop_leave || fail "silent X target got no leave"
+	ctl close window_id="$XSRC_W" >/dev/null
+	dnd_win XShort 10 10 "$X11CLIENT" --drag 'three types' --short-types
+	ctl mouse_drag x1=50 y1=60 x2=350 y2=70 >/dev/null
+	wait_output "$WDST" "drop_data $U8 three types" || fail "X drag with the types in the message"
 	ctl quit >/dev/null
 	wait "$SERVER_PID" || fail "server exit status (managed X windows)"
 	SERVER_PID=

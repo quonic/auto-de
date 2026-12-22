@@ -490,7 +490,7 @@ for some ways to select text: see [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Drag and drop
 
-Drag between Wayland apps with the mouse, slowly enough for the toolkit to start its drag and
+Drag between apps with the mouse, slowly enough for the toolkit to start its drag and
 accept the drop, then read the result from `get_state.last_drop`:
 
 ```sh
@@ -516,7 +516,8 @@ autode ctl drop '{"target":"window.3","mime":"text/html","data":"<b>hi</b>","act
 ```
 
 It replies when the app has taken the data: `{"dropped": true, "finished": true, "mime":
-"text/uri-list", "action": "copy", "window_id": 3}`. Only Wayland windows take drops. See
+"text/uri-list", "action": "copy", "window_id": 3}`. X11 windows (`--xwayland`) take part in
+all of this too; a drag between two X11 apps does not show in `get_state`. See
 [CONTROL.md](CONTROL.md#drag-and-drop).
 
 ## Record video

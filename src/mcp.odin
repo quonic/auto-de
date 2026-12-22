@@ -26,7 +26,7 @@ Each output can have its own scale (set_scale with output): a window renders at 
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
 instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text types any Unicode text.
-Drag-and-drop between Wayland apps works with drag (paced press, move, release); get_state.last_drop tells whether the target took it. press_key esc cancels a drag held with mouse_button.
+Drag-and-drop between apps works with drag (paced press, move, release); get_state.last_drop tells whether the target took it. press_key esc cancels a drag held with mouse_button.
 drop drops text, files or other data from outside onto a window, as if dragged from a file manager.
 A session can have several outputs (monitors) side by side in one coordinate space: get_state.outputs lists them (name AUTODE-1 ..., x, y,
 width, height, scale; the first is the primary, with the taskbar) and each window's output. New windows open on the output under the pointer.
@@ -105,7 +105,7 @@ TOOLS := []Tool {
 		"Wait until the pixels of the screen, an output, a region or a window stay unchanged for quiet_ms (default 500).",
 		`{"type":"object","properties":{"window_id":{"type":"integer"},` + REGION_PROP + `,` + OUTPUT_PROP + `,"quiet_ms":{"type":"integer"},` + TIMEOUT_PROP + `}}`},
 	{"drop", "drop",
-		"Drop data onto a window at x/y (or target) by drag-and-drop from outside, as a file manager would: text, files (absolute paths, sent as text/uri-list) or mime + data. Waits until the app accepts and finishes. Returns dropped (false: the app refused it), finished (false: the app took the drop but never confirmed), window_id, mime and action. Wayland windows only.",
+		"Drop data onto a window at x/y (or target) by drag-and-drop from outside, as a file manager would: text, files (absolute paths, sent as text/uri-list) or mime + data. Waits until the app accepts and finishes. Returns dropped (false: the app refused it), finished (false: the app took the drop but never confirmed), window_id, mime and action.",
 		`{"type":"object","properties":{` + POINT_PROPS + `,"text":{"type":"string"},"files":{"type":"array","items":{"type":"string"},"description":"Absolute file paths"},"mime":{"type":"string","description":"Mime type of data, e.g. text/html"},"data":{"type":"string"},"action":{"type":"string","description":"copy (default), move, ask, or a comma list such as \"copy,move\""},"timeout_ms":{"type":"integer","description":"For accept and for finish, default 3000"}}}`},
 	{"clipboard_get", "clipboard_get", "Read the clipboard as text, or with primary=true the primary selection: the text that is selected in an app.", `{"type":"object","properties":{"primary":{"type":"boolean","description":"The primary selection instead of the clipboard"}}}`},
 	{"clipboard_set", "clipboard_set", "Put text on the clipboard (paste it with press_key ctrl+v), or with primary=true on the primary selection (paste it with a middle click).",

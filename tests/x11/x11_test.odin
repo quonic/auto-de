@@ -1086,3 +1086,19 @@ grab_pointer_encoding :: proc(t: ^testing.T) {
 	})
 	expect_bytes(t, f.reqs[1].bytes, {27, 0, 2, 0, 99, 0, 0, 0})
 }
+
+@(test)
+translate_coordinates_encoding :: proc(t: ^testing.T) {
+	st: State
+	defer state_destroy(&st)
+	conn, f := make_ready(t, &st)
+	defer x11.connection_destroy(conn)
+	defer fake_destroy(&f)
+
+	x11.translate_coordinates(conn, 0x111, 0x222, -2, 300, proc(conn: ^x11.Connection, child: x11.Window, x, y: i16, err: ^x11.Error, data: rawptr) {})
+	flush(t, conn, &f)
+	testing.expect_value(t, len(f.reqs), 1)
+	if len(f.reqs) == 1 {
+		expect_bytes(t, f.reqs[0].bytes, {40, 0, 4, 0, 0x11, 1, 0, 0, 0x22, 2, 0, 0, 0xfe, 0xff, 0x2c, 1})
+	}
+}

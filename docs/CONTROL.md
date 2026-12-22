@@ -179,7 +179,7 @@ On timeout the reply is an error with `"timeout": true`.
 
 ## Drag and drop
 
-Wayland apps drag and drop between each other (and inside one app) as on any desktop:
+Apps drag and drop between each other (and inside one app) as on any desktop. Between Wayland apps:
 `wl_data_device` version 3 with mime type and action negotiation (copy, move, ask), drag
 icons and `wl_data_offer.finish`. Drive it with the mouse: `mouse_drag`, or `mouse_down`,
 some `mouse_move` steps and `mouse_up`. A toolkit starts its drag only after the pointer has
@@ -202,7 +202,7 @@ Keys during a drag:
 `get_state.drag` describes the running drag, `null` when there is none:
 
 ```jsonc
-{"source": "wayland",                // "wayland" (an app's drag) or "automation" (drop)
+{"source": "wayland",                // "wayland" or "x11" (an app's drag), or "automation" (drop)
  "source_window_id": 2,              // 0 for automation
  "mimes": ["text/plain;charset=utf-8", "text/plain"],
  "actions": ["copy", "move"],        // what the source offers
@@ -234,9 +234,19 @@ pointer stays at the point afterwards. `dropped` is false when the app did not a
 `timeout_ms`. `finished` is false when it took the drop but did not call `finish` within
 `timeout_ms`: some apps never do when they handle a drop themselves (KWrite opens a dropped
 file but does not finish), so check the app's state too. Errors: `no window at X,Y`, a window
-whose client has no `wl_data_device`, an X11 window, `a drag is already in progress`.
+whose client has no `wl_data_device`, an X11 window without `XdndAware`, `a drag is already in
+progress`.
 
-X11 windows take no drops and their drags do not reach Wayland windows: XDND is not bridged.
+**X11 windows** (`--xwayland`) take part through XDND version 5: drags from Wayland apps and
+`drop` reach them, and their drags reach Wayland windows. Differences:
+
+- An X11 app keeps the pointer and the keyboard during its own drag. It reads Shift and Ctrl
+  itself, and Escape goes to it (it then cancels the drag).
+- A drag from one X11 window to another stays between the two apps: `get_state.drag` is `null`
+  while the pointer is over an X11 window, and `last_drop` does not change.
+- An X11 target does not say which type it accepted. `accepted_mime` is the text type, or the
+  first type, until the target reads the data.
+- For an X11 target the action is copy unless Shift asks for move (or the source only moves).
 
 ## Desktop and session
 

@@ -2,7 +2,8 @@ package server
 
 // Bridge between the X11 (Xwayland) selections CLIPBOARD and PRIMARY and the
 // Wayland clipboard and primary selection. Each pair is independent; "the
-// selection" below is one of them.
+// selection" below is one of them. XdndSelection (the data of a drag, .Dnd) uses
+// the same transfers; xwm_dnd.odin decides what it is.
 //
 // X owner -> Wayland: XFixes tells us when another X client takes the selection. We
 // convert TARGETS into a property of a hidden window, map the targets to mime
@@ -133,7 +134,17 @@ xsel: Xsel
 xsel_last_id: u64 // never reset: replies of an old connection never match
 
 xsel_atom :: proc(sel: Selection_Kind) -> x11.Atom {
-	return sel == .Primary ? x11.ATOM_PRIMARY : xwm.atoms[.CLIPBOARD]
+	switch sel {
+	case .Clipboard: return xwm.atoms[.CLIPBOARD]
+	case .Primary: return x11.ATOM_PRIMARY
+	case .Dnd: return xwin.atoms[.XdndSelection]
+	}
+	return x11.NONE
+}
+
+// What our window serves when it owns the selection.
+xsel_source :: proc(sel: Selection_Kind) -> ^Data_Source {
+	return sel == .Dnd ? xdnd_out.source : selections[sel].source
 }
 
 // The selection an X atom names; ok = false for one we do not bridge.
@@ -184,6 +195,7 @@ xsel_init :: proc(conn: ^x11.Connection) {
 			}
 		}
 		xsel.active = true
+		xdnd_init(conn)
 		// Wayland or automation selections made before Xwayland started.
 		for sel in Selection_Kind {
 			xwm_selection_changed(sel)
@@ -195,6 +207,7 @@ xsel_init :: proc(conn: ^x11.Connection) {
 xsel_stop :: proc() {
 	was_active := xsel.active
 	xsel.active = false
+	xdnd_stop()
 	for inc in xsel.incoming {
 		xsel_in_free(inc)
 	}
@@ -277,6 +290,8 @@ xsel_handle_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) -> bool {
 			xsel.owners[sel].owned = false
 		}
 		return true
+	case x11.Client_Message_Event:
+		return xdnd_client_message(conn, e)
 	case x11.Property_Notify_Event:
 		if e.window == xsel.window {
 			if e.state == x11.PROPERTY_NEW_VALUE {
@@ -300,7 +315,7 @@ xsel_sweep :: proc() {
 			xsel_out_free(out)
 		}
 	}
-	if xsel.timer_on && len(xsel.incoming) == 0 && len(xsel.outgoing) == 0 {
+	if xsel.timer_on && len(xsel.incoming) == 0 && len(xsel.outgoing) == 0 && !xdnd_busy() {
 		xsel_timer_set(false)
 	}
 }
@@ -314,6 +329,11 @@ xsel_owner_changed :: proc(conn: ^x11.Connection, sel: Selection_Kind, e: x11.XF
 	own.x_owner = e.owner
 	if e.owner == xsel.window {
 		own.owner_time = e.selection_timestamp
+		return
+	}
+	if sel == .Dnd {
+		own.owned = false
+		xdnd_owner_changed(e.owner)
 		return
 	}
 	if e.owner == x11.NONE {
@@ -377,7 +397,8 @@ xsel_in_start :: proc(conn: ^x11.Connection, inc: ^Xsel_Incoming) {
 		inc.prop = slot
 		inc.state = .Converting
 		xsel_touch_in(inc)
-		x11.convert_selection(conn, xsel.window, xsel_atom(inc.sel), inc.target, xsel_prop_atom(slot))
+		x11.convert_selection(conn, xsel.window, xsel_atom(inc.sel), inc.target, xsel_prop_atom(slot),
+			inc.sel == .Dnd ? xdnd_in.time : x11.CURRENT_TIME)
 		return
 	}
 	inc.state = .Queued
@@ -508,7 +529,7 @@ xsel_in_done :: proc(conn: ^x11.Connection, inc: ^Xsel_Incoming, ok: bool) {
 			xsel.owners[inc.sel].targets_id = 0
 			if ok {
 				xsel_make_source(conn, inc)
-			} else {
+			} else if inc.sel != .Dnd {
 				// The new X owner gives no targets: nothing to paste.
 				set_selection(inc.sel, nil)
 			}
@@ -647,6 +668,10 @@ xsel_make_source :: proc(conn: ^x11.Connection, inc: ^Xsel_Incoming) {
 			add(src, name, a)
 		}
 	}
+	if inc.sel == .Dnd {
+		xdnd_in_source_ready(src)
+		return
+	}
 	set_selection(inc.sel, src)
 }
 
@@ -674,7 +699,7 @@ xsel_on_selection_request :: proc(conn: ^x11.Connection, e: x11.Selection_Reques
 	// Obsolete requestors pass property None: use the target as the property.
 	property := e.property != x11.NONE ? e.property : e.target
 	sel, known := xsel_from_atom(e.selection)
-	src := selections[sel].source
+	src := xsel_source(sel)
 	if !known || !xsel.owners[sel].owned || src == nil || src.kind == .X11 || e.requestor == xsel.window {
 		xsel_notify(conn, e.requestor, e.selection, e.target, x11.NONE, e.time)
 		return
@@ -734,6 +759,9 @@ xsel_on_selection_request :: proc(conn: ^x11.Connection, e: x11.Selection_Reques
 		xsel_out_reply(conn, out, false)
 		return
 	}
+	if sel == .Dnd {
+		xdnd_out_read(src, mime)
+	}
 	out.state = .Reading
 	if src.kind == .Automation {
 		append(&out.data, ..transmute([]u8)src.text)
@@ -764,7 +792,7 @@ on_xsel_targets_interned :: proc(conn: ^x11.Connection, atoms: []x11.Atom, err: 
 	A := &xwm.atoms
 	list := make([dynamic]u32, context.temp_allocator)
 	append(&list, u32(A[.TARGETS]), u32(xsel.atoms[.TIMESTAMP]))
-	if src := selections[out.sel].source; src != nil && src.kind != .X11 && xsel_text_mime(src) != "" {
+	if src := xsel_source(out.sel); src != nil && src.kind != .X11 && xsel_text_mime(src) != "" {
 		append(&list, u32(A[.UTF8_STRING]), u32(x11.ATOM_STRING), u32(xsel.atoms[.TEXT]))
 	}
 	outer: for a in atoms {
@@ -954,6 +982,7 @@ on_xsel_timer :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 		return
 	}
 	now := now_ns()
+	xdnd_tick(now)
 	for i := 0; i < len(xsel.incoming); {
 		inc := xsel.incoming[i]
 		if now < inc.deadline {

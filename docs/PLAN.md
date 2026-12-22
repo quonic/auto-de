@@ -414,7 +414,6 @@ Notes (as built, `src/server/xwm_selection.odin`):
 - Xwayland needs `xkbcomp` at run time to compile the keymap.
 - The first X app starts a few hundred milliseconds later, because Xwayland starts lazily.
 - No glamor: X OpenGL apps render in software.
-- No drag-and-drop between X and Wayland.
 
 ### Done when
 

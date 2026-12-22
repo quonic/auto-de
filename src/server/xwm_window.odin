@@ -43,6 +43,20 @@ Xwm_Win_Atom :: enum {
 	_NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
 	_NET_WM_WINDOW_TYPE_POPUP_MENU,
 	_NET_WM_WINDOW_TYPE_COMBO,
+	_NET_WM_WINDOW_TYPE_DND,
+	// Drag-and-drop (xwm_dnd.odin)
+	XdndAware,
+	XdndSelection,
+	XdndTypeList,
+	XdndEnter,
+	XdndPosition,
+	XdndStatus,
+	XdndLeave,
+	XdndDrop,
+	XdndFinished,
+	XdndActionCopy,
+	XdndActionMove,
+	XdndActionAsk,
 }
 
 // Window backend for an X11 window. Exists for every top-level X window
@@ -76,6 +90,7 @@ X11_Window :: struct {
 	input:             bool,   // WM_HINTS input (true when absent)
 	transient_for:     x11.Window,
 	window_type:       x11.Atom, // first _NET_WM_WINDOW_TYPE entry
+	xdnd_version:      int,      // XdndAware, 0 = takes no drops
 	hint_min:          [2]int,   // WM_NORMAL_HINTS sizes (X units, with the margin), 0 = none
 	hint_max:          [2]int,
 }
@@ -89,13 +104,14 @@ Xwm_Windows :: struct {
 xwin: Xwm_Windows
 
 // Properties read when a window is managed (and again on PropertyNotify).
-xwm_watched_props :: proc() -> [12]x11.Atom {
+xwm_watched_props :: proc() -> [13]x11.Atom {
 	A := &xwm.atoms
 	return {
 		x11.ATOM_WM_NAME, A[._NET_WM_NAME], x11.ATOM_WM_CLASS, A[._NET_WM_PID], A[.WM_PROTOCOLS],
 		x11.ATOM_WM_HINTS, x11.ATOM_WM_NORMAL_HINTS, A[._MOTIF_WM_HINTS], x11.ATOM_WM_TRANSIENT_FOR,
 		// Before _NET_WM_STATE: an initial maximize needs the content size.
 		A[._NET_WM_WINDOW_TYPE], xwin.atoms[._GTK_FRAME_EXTENTS], A[._NET_WM_STATE],
+		xwin.atoms[.XdndAware],
 	}
 }
 
@@ -285,6 +301,11 @@ xwm_window_minimized :: proc(xw: ^X11_Window) {
 	}
 	xwm_set_wm_state(xw, xw.window.minimized ? x11.WM_STATE_ICONIC : x11.WM_STATE_NORMAL)
 	xwm_update_net_state(xw)
+	if xw.window.minimized {
+		// It stays mapped in X: an X client that looks for a drop target must not
+		// find it above the windows on the screen.
+		x11.configure_window(xwm.conn, xw.xid, x11.value_list({x11.CONFIG_STACK_MODE, x11.STACK_BELOW}))
+	}
 }
 
 // The focused window changed (window_focus, srv_focus_lost): give the X input
@@ -379,6 +400,11 @@ xwm_is_menu :: proc(xw: ^X11_Window) -> bool {
 		return xw.window_type != x11.NONE
 	}
 	return false
+}
+
+// The image an X client drags along: the pointer is meant for what is below it.
+xwm_is_drag_icon :: proc(xw: ^X11_Window) -> bool {
+	return xw.window_type != x11.NONE && xw.window_type == xwin.atoms[._NET_WM_WINDOW_TYPE_DND]
 }
 
 xwm_overlay_hide :: proc(xw: ^X11_Window) {
@@ -654,6 +680,8 @@ xwm_on_property :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error,
 	A := &xwm.atoms
 	w := xw.window
 	switch prop {
+	case xwin.atoms[.XdndAware]:
+		xw.xdnd_version = int(min(x11.property_u32(p, 0), 255))
 	case x11.ATOM_WM_NAME:
 		delete(xw.wm_name)
 		xw.wm_name = x11.property_text(p, A[.UTF8_STRING])
@@ -797,7 +825,7 @@ xwm_update_title :: proc(xw: ^X11_Window) {
 xwm_window_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 	#partial switch e in ev.data {
 	case x11.Create_Notify_Event:
-		if e.parent != xwm.root || e.window == xwm.check {
+		if e.parent != xwm.root || e.window == xwm.check || e.window == xsel.window || e.window == xdnd_proxy {
 			break
 		}
 		xw := xwm_record(e.window)
@@ -840,6 +868,7 @@ xwm_window_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 				xw.surface = nil
 			}
 			xwm_unmanage(xw, true)
+			xdnd_window_gone(xw)
 			ordered_remove(&xwin.list, i)
 			xwm_record_free(xw)
 			break

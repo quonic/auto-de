@@ -234,6 +234,9 @@ surface_at :: proc(x, y: f64) -> ^Surface {
 		return nil
 	}
 	for i := len(srv.overlays) - 1; i >= 0; i -= 1 {
+		if xw, is_x11 := srv.overlays[i].(^X11_Window); is_x11 && xwm_is_drag_icon(xw) {
+			continue
+		}
 		if hit := surface_hit(overlay_surface(srv.overlays[i]), x, y); hit != nil {
 			return hit
 		}
@@ -336,12 +339,16 @@ pointer_move_to :: proc(x, y: f64) {
 	// A point outside every output (a gap, or beyond the layout) moves to the
 	// nearest point of the nearest output.
 	_, seat.px, seat.py = output_nearest(x, y)
-	if drag.kind != .None {
+	if drag.kind != .None && drag.kind != .X11 {
 		drag_update() // the drag has the pointer (dnd.odin)
 		return
 	}
 	if seat.drag_leftover {
 		return
+	}
+	xdnd_pointer_moved(true)
+	if drag.kind == .X11 && seat.grab_surface == nil {
+		return // released: the X client's Drop or Leave comes next
 	}
 	target := seat.grab_surface
 	if target == nil {
@@ -435,7 +442,8 @@ pointer_button :: proc(button: u32, pressed: bool) {
 	if !pressed && len(seat.buttons_down) == 0 {
 		// Grab ends: re-evaluate what's under the pointer.
 		seat.grab_surface = nil
-		pointer_set_focus(surface_at(seat.px, seat.py))
+		xdnd_released()
+		pointer_set_focus(drag.kind == .X11 ? nil : surface_at(seat.px, seat.py))
 	}
 }
 
@@ -546,7 +554,7 @@ keyboard_key :: proc(key: u32, pressed: bool) {
 		for k in seat.keys_down {
 			if k == key { return }
 		}
-		if key == KEY_ESC && drag.kind != .None {
+		if key == KEY_ESC && drag.kind != .None && drag.kind != .X11 {
 			// Not in keys_down, so its release is ignored too.
 			drag_cancel()
 			return
@@ -636,8 +644,12 @@ key_list_string :: proc() -> string {
 
 // Re-evaluate the surface under the pointer (windows may have moved/mapped).
 pointer_refresh :: proc() {
-	if drag.kind != .None {
+	if drag.kind != .None && drag.kind != .X11 {
 		drag_refresh()
+		return
+	}
+	xdnd_pointer_moved(false)
+	if drag.kind == .X11 {
 		return
 	}
 	if seat.grab_surface != nil || seat.drag_leftover {

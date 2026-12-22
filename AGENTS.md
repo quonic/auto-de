@@ -89,7 +89,7 @@ wl_shm), `xdg.odin` (xdg-shell), `wm.odin` (window management, compositing), `sh
 `control.odin` (socket, `param_*` helpers, `reply*`), `methods*.odin` (control methods),
 `waits.odin`, `data_device.odin` (clipboard, primary selection), `dnd.odin` (drag-and-drop, `drop`), `launcher.odin` (`spawn`, app and system children), `sockets.odin` (abstract
 sockets, socketpairs, X display locks), `xwayland.odin` (Xwayland process, lazy start,
-xwayland_shell_v1), `xwm.odin` (X11 window manager connection), `xwm_window.odin` (managed X windows: the `X11_Window` backend), `xwm_selection.odin` (X11 CLIPBOARD and PRIMARY bridge), `xwm_scale.odin` (X native mode: physical X coordinates, Xft.dpi), `recorder.odin`, `nested.odin`, `dmabuf.odin`.
+xwayland_shell_v1), `xwm.odin` (X11 window manager connection), `xwm_window.odin` (managed X windows: the `X11_Window` backend), `xwm_selection.odin` (X11 CLIPBOARD and PRIMARY bridge), `xwm_dnd.odin` (drag-and-drop with X11 windows, XDND), `xwm_scale.odin` (X native mode: physical X coordinates, Xft.dpi), `recorder.odin`, `nested.odin`, `dmabuf.odin`.
 
 ## Common changes
 
