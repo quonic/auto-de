@@ -249,6 +249,15 @@ window_frame_rect :: proc(w: ^Window) -> render.Rect {
 	return {c.x - ins.l, c.y - ins.t, c.w + ins.l + ins.r, c.h + ins.t + ins.b}
 }
 
+// A content size within the minimum and maximum size the client set.
+window_limit_size :: proc(w: ^Window, width, height: int) -> (int, int) {
+	nw := max(width, w.min_w, 1)
+	nh := max(height, w.min_h, 1)
+	if w.max_w > 0 { nw = min(nw, w.max_w) }
+	if w.max_h > 0 { nh = min(nh, w.max_h) }
+	return nw, nh
+}
+
 window_visible :: proc(w: ^Window) -> bool {
 	return w.mapped && !w.minimized && window_surface(w) != nil
 }

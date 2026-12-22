@@ -3,7 +3,7 @@
 // input and window event printed to stdout, one per line, flushed at once.
 //
 //   x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]
-//              [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]
+//              [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]
 //              [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]
 //              [--checker] [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
 //              [--randr]
@@ -110,6 +110,8 @@ App :: struct {
 	has_pos:        bool,
 	min_w:          int,
 	min_h:          int,
+	max_w:          int,
+	max_h:          int,
 	title:          string,
 	instance:       string,
 	class:          string,
@@ -329,6 +331,10 @@ create_main_window :: proc() {
 	if app.min_w > 0 || app.min_h > 0 {
 		size_hints[0] |= x11.SIZE_HINT_P_MIN_SIZE
 		size_hints[5], size_hints[6] = u32(app.min_w), u32(app.min_h)
+	}
+	if app.max_w > 0 || app.max_h > 0 {
+		size_hints[0] |= x11.SIZE_HINT_P_MAX_SIZE
+		size_hints[7], size_hints[8] = u32(app.max_w), u32(app.max_h)
 	}
 	x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, x11.ATOM_WM_NORMAL_HINTS, x11.ATOM_WM_SIZE_HINTS, size_hints[:])
 
@@ -817,7 +823,7 @@ latin1 :: proc(s: string, allocator := context.temp_allocator) -> string {
 
 usage :: proc() -> ! {
 	fmt.eprintln("usage: x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]")
-	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--take-focus] [--no-decorations] [--motion]")
+	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]")
 	fmt.eprintln("                  [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]] [--checker]")
 	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]")
 	os.exit(2)
@@ -871,6 +877,9 @@ main :: proc() {
 		case arg == "--min-size" && has_value:
 			i += 1
 			app.min_w, app.min_h, ok = parse_pair(args[i], "x")
+		case arg == "--max-size" && has_value:
+			i += 1
+			app.max_w, app.max_h, ok = parse_pair(args[i], "x")
 		case arg == "--gtk-extents" && has_value:
 			i += 1
 			parts := strings.split(args[i], ",", context.temp_allocator)

@@ -1306,7 +1306,7 @@ PY
 		|| fail "X windows still listed after Xwayland died"
 	echo "test: _GTK_FRAME_EXTENTS (the shadow margin is not content)"
 	# A 200x150 X window with a margin of 10, 20, 30, 40 (left, right, top, bottom): 170x80 content.
-	XG=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--gtk-extents\",\"10,20,30,40\",\"--min-size\",\"170x120\",\"--title\",\"Shadow\",\"--size\",\"200x150\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	XG=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--gtk-extents\",\"10,20,30,40\",\"--min-size\",\"170x120\",\"--max-size\",\"270x220\",\"--title\",\"Shadow\",\"--size\",\"200x150\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
 	ctl wait_for_window title=Shadow timeout_ms=5000 >/dev/null || fail "window with a margin"
 	GWIN=$(win_id Shadow)
 	shadow_is() { for _ in $(seq 30); do state_is "win($GWIN)['content'] == {'x': $1, 'y': $2, 'width': $3, 'height': $4}" && return 0; sleep 0.1; done; fail "content of the window with a margin is not $*: $5"; }
@@ -1316,9 +1316,14 @@ PY
 	ctl mouse_click x=100 y=50 >/dev/null
 	wait_output "$XG" 'button 1 pressed 10 30' || fail "click position in a window with a margin"
 	ctl mouse_click x=95 y=60 | grep -q "\"window_id\":$GWIN" && fail "the margin must not take clicks"
-	ctl resize window_id=$GWIN width=100 height=50 >/dev/null
-	shadow_is 100 50 100 50 "after a resize"
-	wait_output "$XG" 'drawn 130 120' || fail "the X size must include the margin"
+	# The size limits include the margin: 140x50 to 240x150 content.
+	ctl resize window_id=$GWIN width=200 height=100 >/dev/null
+	shadow_is 100 50 200 100 "resize within the limits"
+	ctl resize window_id=$GWIN width=900 height=900 >/dev/null
+	shadow_is 100 50 240 150 "resize above the maximum size"
+	ctl resize window_id=$GWIN width=10 height=10 >/dev/null
+	shadow_is 100 50 140 50 "resize below the minimum size"
+	wait_output "$XG" 'drawn 170 120' || fail "the X size must include the margin"
 	ctl maximize window_id=$GWIN >/dev/null
 	shadow_is 0 0 640 452 "maximized"
 	wait_output "$XG" 'configure 670 522 -10 -30' || fail "the margin of a maximized window must be outside the screen"
@@ -1326,12 +1331,11 @@ PY
 	wait_output "$XG" 'drawn 640 452' || fail "without the margin the X window is the content"
 	shadow_is 0 0 640 452 "maximized without the margin"
 	ctl restore window_id=$GWIN >/dev/null
-	shadow_is 100 50 100 50 "restored without the margin"
-	wait_output "$XG" 'drawn 100 50' || fail "X size without the margin"
+	shadow_is 100 50 140 50 "restored without the margin"
+	wait_output "$XG" 'drawn 140 50' || fail "X size without the margin"
 	ctl mouse_click x=120 y=60 button=middle >/dev/null   # margin and size change together
-	# It asks for 120x60 content; the minimum X width of 170 is 140 without the margin.
-	wait_output "$XG" 'drawn 170 130' || fail "X size with the margin again"
-	shadow_is 100 50 140 60 "a new margin and a new size at the same time"
+	wait_output "$XG" 'drawn 190 130' || fail "X size with the margin again"
+	shadow_is 100 50 160 60 "a new margin and a new size at the same time"
 	ctl close window_id=$GWIN >/dev/null
 	wait_output "$XG" close || fail "window with a margin did not close"
 	ctl quit >/dev/null

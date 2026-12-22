@@ -671,10 +671,7 @@ resize_update :: proc(w: ^Window) {
 	if shell.resize_edges & EDGE_LEFT != 0 { nw = s.w - dx }
 	if shell.resize_edges & EDGE_BOTTOM != 0 { nh = s.h + dy }
 	if shell.resize_edges & EDGE_TOP != 0 { nh = s.h - dy }
-	nw = max(nw, max(w.min_w, 64))
-	nh = max(nh, max(w.min_h, 32))
-	if w.max_w > 0 { nw = min(nw, w.max_w) }
-	if w.max_h > 0 { nh = min(nh, w.max_h) }
+	nw, nh = window_limit_size(w, max(nw, 64), max(nh, 32))
 	if nw != w.req_w || nh != w.req_h {
 		w.req_w = nw
 		w.req_h = nh
