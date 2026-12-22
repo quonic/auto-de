@@ -43,7 +43,12 @@
 //   --fullscreen NAME: ask to be fullscreen on the wl_output NAME (AUTODE-2), or on
 //                  any output with "any", before the first commit
 //   --subsurface:  two subsurfaces (see add_subsurfaces) with input regions: none on
-//                  "sub1", the right half of "sub2"; pointer_enter on one of them adds its name
+//                  "sub1", the right half of "sub2"; pointer_enter on one of them adds its name.
+//                  Keys run one step each (sub_step): 1 commits sub1 with its next color and
+//                  a frame callback (prints "sub_frame"), 2 commits the window, 3 set_desync
+//                  and 4 set_sync on sub1, 5 places sub2 above sub1, 6 adds a desynchronized
+//                  child to sub1 and commits the child, 7 removes the content of sub1,
+//                  8 commits the child with its next color. Prints "sub_step N"
 package test_client
 
 import "core:fmt"
@@ -74,6 +79,10 @@ App :: struct {
 	frame_no:   int,
 	anim_x:     int,
 	surface:    ^wl.Object,
+	sub1_role:  ^wl.Object, // the wl_subsurface of sub1
+	sub2_role:  ^wl.Object,
+	sub_child:  ^wl.Object, // child of sub1 (step 6)
+	sub_color:  int,
 	sub1:       ^wl.Object, // --subsurface surfaces, named in pointer_enter
 	sub2:       ^wl.Object,
 	xdg:        ^wl.Object,
@@ -298,6 +307,9 @@ keyboard_events := wl.Wl_Keyboard_Events {
 			emit("key %d pressed keysym 0x%x", key, sym)
 		} else {
 			emit("key %d %s", key, state == 1 ? "pressed" : "released")
+		}
+		if app.sub1 != nil && state == 1 {
+			sub_step(key - 1) // KEY_1 is 2
 		}
 	},
 	modifiers = proc(obj: ^wl.Object, serial: u32, depressed, latched, locked, group: u32) {
@@ -542,6 +554,7 @@ add_subsurfaces :: proc() {
 	wl.wl_surface_attach(s1, buf, 0, 0)
 	wl.wl_surface_commit(s1)
 	app.sub1 = s1
+	app.sub1_role = sub1
 
 	s2 := wl.wl_compositor_create_surface(app.compositor)
 	sub2 := wl.wl_subcompositor_get_subsurface(app.subcomp, s2, app.surface)
@@ -573,9 +586,65 @@ add_subsurfaces :: proc() {
 	wl.wl_surface_attach(s2, b2, 0, 0)
 	wl.wl_surface_commit(s2)
 	app.sub2 = s2
+	app.sub2_role = sub2
 	// Positions and stacking apply on the parent's commit.
 	wl.wl_surface_commit(app.surface)
 	emit("subsurfaces")
+}
+
+// Attach a single-pixel buffer with the next color: blue, red, cyan, blue, ...
+attach_next_color :: proc(surface: ^wl.Object) {
+	full :: u32(0xffffffff)
+	colors := [3][3]u32{{0, 0, full}, {full, 0, 0}, {0, full, full}}
+	c := colors[app.sub_color % 3]
+	app.sub_color += 1
+	buf := wl.wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(app.spb, c[0], c[1], c[2], full)
+	buf.handlers = &buffer_events
+	wl.wl_surface_attach(surface, buf, 0, 0)
+	wl.wl_surface_damage_buffer(surface, 0, 0, 1, 1)
+}
+
+sub_frame_events := wl.Wl_Callback_Events {
+	done = proc(obj: ^wl.Object, t: u32) {
+		emit("sub_frame")
+	},
+}
+
+// --subsurface: one step per number key.
+sub_step :: proc(step: u32) {
+	switch step {
+	case 1:
+		attach_next_color(app.sub1)
+		cb := wl.wl_surface_frame(app.sub1)
+		cb.handlers = &sub_frame_events
+		wl.wl_surface_commit(app.sub1)
+	case 2:
+		wl.wl_surface_commit(app.surface)
+	case 3:
+		wl.wl_subsurface_set_desync(app.sub1_role)
+	case 4:
+		wl.wl_subsurface_set_sync(app.sub1_role)
+	case 5:
+		wl.wl_subsurface_place_above(app.sub2_role, app.sub1)
+	case 6:
+		app.sub_child = wl.wl_compositor_create_surface(app.compositor)
+		role := wl.wl_subcompositor_get_subsurface(app.subcomp, app.sub_child, app.sub1)
+		wl.wl_subsurface_set_position(role, 5, 5)
+		wl.wl_subsurface_set_desync(role)
+		vp := wl.wp_viewporter_get_viewport(app.viewporter, app.sub_child)
+		wl.wp_viewport_set_destination(vp, 10, 10)
+		attach_next_color(app.sub_child)
+		wl.wl_surface_commit(app.sub_child)
+	case 7:
+		wl.wl_surface_attach(app.sub1, nil, 0, 0)
+		wl.wl_surface_commit(app.sub1)
+	case 8:
+		attach_next_color(app.sub_child)
+		wl.wl_surface_commit(app.sub_child)
+	case:
+		return
+	}
+	emit("sub_step %d", step)
 }
 
 // Frame loop for --blink / --animate.

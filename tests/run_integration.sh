@@ -365,6 +365,47 @@ ctl mouse_move x=$((SX + 90)) y=$((SY + 70)) >/dev/null
 wait_output "$SPID" 'pointer_enter 30 30 sub2' || fail "input region: subsurface 2 right half"
 ctl mouse_move x=$((SX + 65)) y=$((SY + 70)) >/dev/null
 wait_output "$SPID" 'pointer_enter 65 70\\n' || fail "input region: subsurface 2 left half must go to the parent"
+
+echo "test: synchronized subsurfaces wait for the parent's commit"
+ctl mouse_move x=$((SX + 150)) y=$((SY + 120)) >/dev/null
+ctl focus window_id=$SWIN >/dev/null
+STEPS=0
+# step N same|changed MESSAGE: run a client step (test_client sub_step) and compare the window with the last shot.
+step() {
+	local tries=50 result=changed
+	ctl key "{\"combo\":\"$1\"}" >/dev/null
+	STEPS=$((STEPS + 1))
+	while (( $(out_count "$SPID" sub_step) < STEPS )); do (( tries-- > 0 )) || fail "client did not run step $1"; sleep 0.1; done
+	ctl wait_for_idle quiet_ms=100 strict=true >/dev/null
+	ctl --out "$WORK/step.png" screenshot window_id=$SWIN >/dev/null
+	cmp -s "$WORK/step.png" "$WORK/last.png" && result=same
+	[[ $result == "$2" ]] || fail "step $1: window is $result, $3"
+	mv "$WORK/step.png" "$WORK/last.png"
+}
+ctl --out "$WORK/last.png" screenshot window_id=$SWIN >/dev/null
+step 1 same "a synchronized commit must wait for the parent"
+[[ $(out_count "$SPID" sub_frame) == 0 ]] || fail "frame callback of a commit that is not shown"
+step 2 changed "the parent's commit must apply it"
+[[ $(out_count "$SPID" sub_frame) == 1 ]] || fail "no frame callback after the parent's commit"
+step 1 same "a synchronized commit must wait for the parent"
+step 3 changed "set_desync must apply the waiting commit"
+step 1 changed "a desynchronized commit applies at once"
+step 4 same "set_sync changes nothing by itself"
+step 7 same "removing the content must wait for the parent"
+step 2 changed "the parent's commit must remove the content"
+step 1 same "a synchronized commit must wait for the parent"
+step 2 changed "the parent's commit must show the content again"
+step 5 same "place_above must wait for the parent"
+step 2 changed "the parent's commit must apply the new order"
+# A desynchronized child of a synchronized subsurface is synchronized too.
+step 6 same "a new subsurface must wait for its parent"
+step 2 same "the window's commit must not show a child whose parent did not commit"
+step 1 same "the child's parent waits for the window"
+step 2 changed "the window's commit must apply both"
+step 8 same "a desynchronized child of a synchronized parent must wait"
+step 3 changed "set_desync on the parent must apply the child's commit"
+step 8 changed "all ancestors desynchronized: the child's commit applies at once"
+check_golden subsurfaces_sync window_id=$SWIN
 ctl close window_id=$SWIN >/dev/null
 
 echo "test: recording (y4m, and mp4 when ffmpeg is installed)"
