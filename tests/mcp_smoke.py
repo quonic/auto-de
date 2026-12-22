@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """MCP smoke test: drive `autode mcp` over stdio like an agent would."""
-import base64, json, subprocess, sys
+import base64, json, subprocess, sys, time
 
 proc = subprocess.Popen(["./build/autode", "mcp", "--size", "1024x768", "--clock", "12:00"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -33,6 +33,19 @@ def tool(name, **args):
 def text(res):
     return json.loads(res["content"][0]["text"])
 
+def wait_output(pid, *expected):
+    """Poll a client's stdout until it has every string: it prints an event some
+    time after the tool call that caused it has returned."""
+    deadline = time.monotonic() + 5
+    while True:
+        out = text(tool("app_output", pid=pid))["stdout"]
+        missing = [e for e in expected if e not in out]
+        if not missing:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"FAIL client {pid} did not print {missing}, only:\n{out}")
+        time.sleep(0.05)
+
 init = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
 assert init["serverInfo"]["name"] == "autode" and "tools" in init["capabilities"], init
 rpc("notifications/initialized", notify=True)
@@ -48,9 +61,7 @@ print("ok: launched pid", pid, "window", win["id"], "at", win["x"], win["y"])
 tool("click", target=f"window.{win['id']}")
 tool("type_text", text="hi")
 tool("press_key", combo="ctrl+s")
-out = text(tool("app_output", pid=pid))["stdout"]
-for expect in ("button 272 pressed", "key 35 pressed", "key 31 pressed"):
-    assert expect in out, f"client did not get {expect!r}"
+wait_output(pid, "button 272 pressed", "key 35 pressed", "key 31 pressed")
 print("ok: click/type/key delivered")
 
 shot = tool("screenshot", scale=0.5)
@@ -76,7 +87,7 @@ dpid = text(tool("launch_app", command=["./build/test_client", "--drop", "accept
 dwin = text(tool("wait_for_window", title="MCP Drop", timeout_ms=5000))
 r = text(tool("drop", target=f"window.{dwin['id']}", text="dropped by mcp"))
 assert (r["dropped"], r["finished"], r["window_id"], r["action"]) == (True, True, dwin["id"], "copy"), r
-assert "drop_data text/plain;charset=utf-8 dropped by mcp" in text(tool("app_output", pid=dpid))["stdout"]
+wait_output(dpid, "drop_data text/plain;charset=utf-8 dropped by mcp")
 assert text(tool("get_state"))["last_drop"]["result"] == "finished"
 print("ok: drop onto window", dwin["id"])
 

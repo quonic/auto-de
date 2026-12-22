@@ -239,11 +239,19 @@ xwayland_start :: proc() -> bool {
 }
 
 // Xwayland writes the display number when it is ready. Only informative: the
-// window manager connection drives the state.
+// window manager connection drives the state. The number and its newline are
+// two writes, and Xwayland exits if the second one fails, so the pipe stays
+// open until the newline or the end of the file.
 on_xwayland_displayfd :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 	buf: [32]u8
-	n, _ := linux.read(w.fd, buf[:])
+	n, err := linux.read(w.fd, buf[:])
+	if err == .EAGAIN || err == .EINTR {
+		return
+	}
 	if n > 0 {
+		if buf[n - 1] != '\n' {
+			return
+		}
 		log("Xwayland (pid %d) is up on %s", xwl.pid, xwl.name)
 	}
 	loop_remove(&srv.loop, w)
