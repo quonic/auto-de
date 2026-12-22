@@ -156,9 +156,11 @@ Found and fixed during these checks (all of them also with one output):
   `clipboard_set` + `ctrl+v`. There is no input method (IME), so compose and preedit
   behavior cannot be tested.
 - **Drag-and-drop** works between Wayland apps (checked: KWrite to KWrite text, Dolphin to
-  KWrite files, gtk3-demo entries, `drop` into KWrite and GTK 3). X11 windows take no drops
-  and their drags do not reach Wayland windows, because XDND is not bridged; a drag between
-  two X apps stays inside Xwayland (not tested). Qt does not call `wl_data_offer.finish` when
+  KWrite files, gtk3-demo entries, `drop` into KWrite and GTK 3), and between Wayland and
+  X11 windows through XDND (checked in both directions: GTK 3, KWrite, Dolphin files to
+  KWrite, Firefox, Chromium; `drop` into zenity (GTK 4)). A drag between two X apps stays
+  inside Xwayland. X11 windows that only support XDND before version 3, and
+  override-redirect X windows, take no drops. Qt does not call `wl_data_offer.finish` when
   the app ignores the drop event (KWrite opening a dropped file), so `drop` replies
   `"finished": false` after its timeout although the file opened. A Qt window behind a modal
   dialog refuses drops. Shift (move) and Ctrl (copy) change the action, and Escape cancels

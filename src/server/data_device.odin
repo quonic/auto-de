@@ -16,6 +16,7 @@ import wl "autode:wl"
 Selection_Kind :: enum {
 	Clipboard,
 	Primary,
+	Dnd, // only X's XdndSelection, the data of a drag (xwm_dnd.odin)
 }
 
 Data_Source_Kind :: enum {
@@ -39,6 +40,7 @@ Data_Source :: struct {
 	accepted:        bool, // the drag target accepted a mime type
 	accepted_mime:   string,
 	action:          u32, // action negotiated with the drag target
+	dnd_wanted:      u32, // .X11: the action the X client asks for
 }
 
 Selection :: struct {
@@ -209,6 +211,7 @@ set_selection :: proc(sel: Selection_Kind, src: ^Data_Source) {
 				switch old.sel {
 				case .Clipboard: wl.wl_data_source_send_cancelled(old.obj)
 				case .Primary:   wl.zwp_primary_selection_source_v1_send_cancelled(old.obj)
+				case .Dnd:
 				}
 			}
 		case .Automation, .X11:
@@ -274,6 +277,8 @@ send_selection_to_device :: proc(sel: Selection_Kind, device: ^wl.Object) {
 			wl.zwp_primary_selection_offer_v1_send_offer(offer, m)
 		}
 		wl.zwp_primary_selection_device_v1_send_selection(device, offer)
+	case .Dnd:
+		return
 	}
 	offer.data = src
 	// Offers keep a pointer to their source; drop it when the source changes.
@@ -309,6 +314,7 @@ data_source_send :: proc(src: ^Data_Source, mime: string, fd: linux.Fd) {
 			switch src.sel {
 			case .Clipboard: wl.wl_data_source_send_send(src.obj, mime, fd)
 			case .Primary:   wl.zwp_primary_selection_source_v1_send_send(src.obj, mime, fd)
+			case .Dnd:
 			}
 		}
 		linux.close(fd) // the client got its own copy

@@ -137,9 +137,9 @@ timeout, take a screenshot to find out why before you try again.
   which makes buffers the CPU cannot read. `launch` sets `GSK_RENDERER=gl` to prevent this, so
   check that nothing sets another value, and set it yourself for an app not started with `launch`.
 - The app shows the user's own profile or data: use `isolate_home=true`.
-- Drag-and-drop works between Wayland apps: `drag` (`mouse_drag`) with enough `steps` and
+- Drag-and-drop works between apps, Wayland and X11: `drag` (`mouse_drag`) with enough `steps` and
   `duration_ms`, then check `get_state.last_drop.result` (`finished`). `drop` drops text,
-  files or other data from outside onto a window. X11 windows take no drops.
+  files or other data from outside onto a window. A drag between two X11 apps does not show in `get_state`.
 - Touch and tablets are not supported. Each output can have its own scale (`--output 1280x720@2`); X native mode needs one scale. See
   `docs/COMPATIBILITY.md` for app-specific notes.
 

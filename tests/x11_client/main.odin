@@ -6,7 +6,7 @@
 //              [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]
 //              [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]
 //              [--checker] [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
-//              [--primary]
+//              [--primary] [--drag TEXT [--short-types]] [--drop accept|reject|silent]
 //              [--randr]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
@@ -39,6 +39,16 @@
 //                        "clipboard: <text>" (newline as \n, backslash as \\), or
 //                        "clipboard: <none>" without an owner
 //   --primary:           the clipboard options use PRIMARY instead of CLIPBOARD
+//   --drag TEXT:         a left press starts an XDND drag of TEXT (move while Shift is held,
+//                        else copy) to the XdndAware window under the pointer, found with
+//                        TranslateCoordinates. Prints "xdrag_start", "xdrag_enter",
+//                        "xdrag_status ACCEPTED ACTION", "xdrag_leave", "xdrag_drop" and
+//                        "xdrag_finished ACCEPTED ACTION". Escape cancels it. It offers four
+//                        types (XdndTypeList); --short-types: three (in the message)
+//   --drop MODE:         XdndAware. accept takes the offered action, reject refuses, silent
+//                        never answers a position. Prints "xdrop_enter TYPE,...",
+//                        "xdrop_position X Y ACTION", "xdrop_leave", then on a drop
+//                        "xdrop_data TYPE TEXT" (text/uri-list if offered, else UTF8_STRING)
 //
 // The first line is "screen W H", the size of the X root window. The second is
 // "xft_dpi N" (the Xft.dpi line of RESOURCE_MANAGER on the root) or "xft_dpi none".
@@ -75,6 +85,19 @@ Atom_Id :: enum {
 	_NET_WM_WINDOW_TYPE_POPUP_MENU,
 	_NET_WM_STATE,
 	_NET_WM_STATE_FULLSCREEN,
+	XdndAware,
+	XdndSelection,
+	XdndTypeList,
+	XdndEnter,
+	XdndPosition,
+	XdndStatus,
+	XdndLeave,
+	XdndDrop,
+	XdndFinished,
+	XdndActionCopy,
+	XdndActionMove,
+	TEXT_URI_LIST,     // "text/uri-list"
+	TEXT_PLAIN_UTF8,   // "text/plain;charset=utf-8"
 	_AUTODE_CLIP,      // where --get-clipboard receives the selection
 	_AUTODE_TIMESTAMP, // zero-length append to get a server timestamp
 }
@@ -146,6 +169,29 @@ App :: struct {
 	clip_type:      x11.Atom,
 	clip_buf:       [dynamic]u8,
 	timestamp_done: bool,
+	// Drag-and-drop
+	has_drag:       bool,   // --drag (the text is clip_utf8)
+	short_types:    bool,
+	drop_mode:      string, // --drop
+	xdrag:          Xdrag,
+	drop_source:    x11.Window,
+	drop_types:     [dynamic]x11.Atom,
+	drop_action:    x11.Atom,
+}
+
+// --drag: we are the XDND source.
+Xdrag :: struct {
+	active:       bool,
+	released:     bool,
+	x, y:         i16, // root position
+	action:       x11.Atom,
+	time:         x11.Timestamp,
+	moved:        bool, // x, y or action changed since the last search
+	searching:    bool, // TranslateCoordinates or GetProperty on the way
+	found:        x11.Window, // the window being looked at
+	target:       x11.Window, // 0 = none
+	waiting:      bool, // Position sent, no Status yet
+	accepted:     bool,
 }
 
 app: App
@@ -228,6 +274,8 @@ on_setup :: proc(conn: ^x11.Connection, ok: bool) {
 	for id in Atom_Id {
 		names[int(id)] = fmt.tprintf("%v", id)
 	}
+	names[int(Atom_Id.TEXT_URI_LIST)] = "text/uri-list"
+	names[int(Atom_Id.TEXT_PLAIN_UTF8)] = "text/plain;charset=utf-8"
 	x11.intern_atoms(conn, names[:], on_atoms)
 }
 
@@ -289,7 +337,7 @@ create_main_window :: proc() {
 		x11.EVENT_MASK_ENTER_WINDOW | x11.EVENT_MASK_LEAVE_WINDOW |
 		x11.EVENT_MASK_EXPOSURE | x11.EVENT_MASK_STRUCTURE_NOTIFY |
 		x11.EVENT_MASK_FOCUS_CHANGE | x11.EVENT_MASK_PROPERTY_CHANGE
-	if app.motion {
+	if app.motion || app.has_drag {
 		mask |= x11.EVENT_MASK_POINTER_MOTION
 	}
 	app.win = x11.generate_id(conn)
@@ -347,6 +395,10 @@ create_main_window :: proc() {
 	}
 	if app.has_extents {
 		set_extents(app.extents)
+	}
+	if app.drop_mode != "" {
+		version := [1]u32{5}
+		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(.XdndAware), x11.ATOM_ATOM, version[:])
 	}
 	if app.no_decorations {
 		motif := [5]u32{x11.MOTIF_HINT_DECORATIONS, 0, 0, 0, 0}
@@ -481,6 +533,10 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 	case x11.Key_Press_Event:
 		emit("key %d pressed keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
 		// The keymap may have changed for this key (non-ASCII type_text).
+		if app.xdrag.active && int(e.detail) - 8 == 1 {
+			xdrag_leave()
+			app.xdrag = {}
+		}
 		x11.get_keyboard_mapping(conn, e.detail, 1, on_keyboard_mapping, rawptr(uintptr(e.detail)))
 	case x11.Key_Release_Event:
 		emit("key %d released keycode %d state %d", int(e.detail) - 8, e.detail, e.state)
@@ -504,6 +560,12 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 			h := u32(app.height) + app.extents[2] + app.extents[3] + 10
 			x11.configure_window(app.conn, app.win, x11.value_list({x11.CONFIG_WIDTH, w}, {x11.CONFIG_HEIGHT, h}))
 		}
+		if app.has_drag && e.detail == 1 && !app.xdrag.active {
+			x11.set_selection_owner(app.conn, app.win, atom(.XdndSelection), e.time)
+			app.xdrag = {active = true}
+			emit("xdrag_start")
+			xdrag_moved(e.root_x, e.root_y, u32(e.state), e.time)
+		}
 		if app.drag_move && e.detail == 1 && e.event == app.win {
 			MOVERESIZE_MOVE :: 8
 			msg := x11.client_message_from_u32(app.win, atom(._NET_WM_MOVERESIZE),
@@ -514,6 +576,10 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 		}
 	case x11.Button_Release_Event:
 		emit("%sbutton %d released %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
+		if app.xdrag.active && e.detail == 1 {
+			app.xdrag.released = true
+			xdrag_moved(e.root_x, e.root_y, u32(e.state), e.time)
+		}
 		if app.drag_move && e.detail == 1 && e.event == app.win {
 			// Like GTK: a release cancels the move. Xwayland reports one as soon as the
 			// WM takes the pointer, while the button is still down.
@@ -525,7 +591,12 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 			emit("moveresize_cancel")
 		}
 	case x11.Motion_Notify_Event:
-		emit("%smotion %d %d", prefix(e.event), e.event_x, e.event_y)
+		if app.motion {
+			emit("%smotion %d %d", prefix(e.event), e.event_x, e.event_y)
+		}
+		if app.xdrag.active && !app.xdrag.released {
+			xdrag_moved(e.root_x, e.root_y, u32(e.state), e.time)
+		}
 	case x11.Enter_Notify_Event:
 		emit("%spointer_enter %d %d", prefix(e.event), e.event_x, e.event_y)
 	case x11.Leave_Notify_Event:
@@ -601,6 +672,9 @@ handle_client_message :: proc(e: x11.Client_Message_Event) {
 			return
 		}
 		emit("client_message WM_PROTOCOLS %s", atom_label(words[0]))
+		return
+	}
+	if handle_xdnd(e.type, words) {
 		return
 	}
 	emit("client_message %s %d %d %d %d %d %d", atom_label(e.type), e.format, words[0], words[1], words[2], words[3], words[4])
@@ -694,6 +768,10 @@ on_owner_get :: proc(conn: ^x11.Connection, owner: x11.Window, err: ^x11.Error, 
 }
 
 handle_selection_notify :: proc(e: x11.Selection_Notify_Event) {
+	if e.requestor == app.win && e.selection == atom(.XdndSelection) {
+		drop_received(e)
+		return
+	}
 	if e.requestor != app.win || e.selection != clip_atom() || app.clip_state != .Converting {
 		return
 	}
@@ -771,7 +849,7 @@ handle_selection_request :: proc(e: x11.Selection_Request_Event) {
 	// Obsolete requestors pass property None: use the target as the property.
 	property := e.property != x11.NONE ? e.property : e.target
 	ok := false
-	if app.owning && e.selection == clip_atom() && e.owner == app.win {
+	if (app.owning && e.selection == clip_atom() || app.has_drag && e.selection == atom(.XdndSelection)) && e.owner == app.win {
 		switch e.target {
 		case atom(.TARGETS):
 			targets := [5]u32{atom(.TARGETS), atom(.TIMESTAMP), atom(.UTF8_STRING), x11.ATOM_STRING, atom(.TEXT)}
@@ -781,7 +859,7 @@ handle_selection_request :: proc(e: x11.Selection_Request_Event) {
 			t := [1]u32{app.owner_time}
 			x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, e.requestor, property, x11.ATOM_INTEGER, t[:])
 			ok = true
-		case atom(.UTF8_STRING), atom(.TEXT):
+		case atom(.UTF8_STRING), atom(.TEXT), atom(.TEXT_PLAIN_UTF8):
 			send_text(e.requestor, property, atom(.UTF8_STRING), app.clip_utf8)
 			ok = true
 		case x11.ATOM_STRING:
@@ -797,6 +875,190 @@ handle_selection_request :: proc(e: x11.Selection_Request_Event) {
 		target    = e.target,
 		property  = ok ? property : x11.NONE,
 	})
+}
+
+// ---------------------------------------------------------------------------
+// Drag-and-drop (XDND 5)
+// ---------------------------------------------------------------------------
+
+xdnd_message :: proc(to: x11.Window, type: Atom_Id, words: [5]u32) {
+	x11.send_event(app.conn, false, to, 0, x11.client_message_from_u32(to, atom(type), words))
+}
+
+action_label :: proc(a: x11.Atom) -> string {
+	switch a {
+	case atom(.XdndActionCopy): return "copy"
+	case atom(.XdndActionMove): return "move"
+	case x11.NONE: return "none"
+	}
+	return atom_label(a)
+}
+
+xdrag_moved :: proc(x, y: i16, state: u32, time: x11.Timestamp) {
+	SHIFT :: 1
+	d := &app.xdrag
+	d.x, d.y, d.time = x, y, time
+	d.action = atom(state & SHIFT != 0 ? .XdndActionMove : .XdndActionCopy)
+	d.moved = true
+	xdrag_step()
+}
+
+// The next message, once the last search and Position are answered.
+xdrag_step :: proc() {
+	d := &app.xdrag
+	if !d.active || d.searching || d.waiting {
+		return
+	}
+	if d.moved {
+		d.moved = false
+		d.searching = true
+		root := app.screen.root
+		x11.translate_coordinates(app.conn, root, root, d.x, d.y, proc(conn: ^x11.Connection, child: x11.Window, x, y: i16, err: ^x11.Error, data: rawptr) {
+			app.xdrag.found = child
+			if child == x11.NONE {
+				xdrag_found(false)
+				return
+			}
+			x11.get_property(conn, child, atom(.XdndAware), proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error, data: rawptr) {
+				xdrag_found(err == nil && x11.property_u32(p, 0) >= 5)
+			})
+		})
+		return
+	}
+	if d.released {
+		if d.target != 0 && d.accepted {
+			xdnd_message(d.target, .XdndDrop, {0 = app.win, 2 = d.time})
+			emit("xdrag_drop")
+		} else {
+			xdrag_leave()
+		}
+		d.active = false
+	}
+}
+
+xdrag_leave :: proc() {
+	d := &app.xdrag
+	if d.target != 0 {
+		xdnd_message(d.target, .XdndLeave, {0 = app.win})
+		emit("xdrag_leave")
+	}
+	d.target = 0
+	d.accepted = false
+}
+
+xdrag_found :: proc(aware: bool) {
+	d := &app.xdrag
+	if !d.active {
+		return
+	}
+	d.searching = false
+	target := aware ? d.found : x11.NONE
+	if target != d.target {
+		xdrag_leave()
+		d.target = target
+		if target != 0 {
+			types := [4]u32{atom(.UTF8_STRING), x11.ATOM_STRING, atom(.TEXT_PLAIN_UTF8), atom(.TEXT)}
+			more: u32 = app.short_types ? 0 : 1
+			if !app.short_types {
+				x11.change_property_u32s(app.conn, x11.PROP_MODE_REPLACE, app.win, atom(.XdndTypeList), x11.ATOM_ATOM, types[:])
+			}
+			xdnd_message(target, .XdndEnter, {app.win, 5 << 24 | more, types[0], types[1], types[2]})
+			emit("xdrag_enter")
+		}
+	}
+	if target != 0 {
+		d.waiting = true
+		pos := u32(u16(d.x)) << 16 | u32(u16(d.y))
+		xdnd_message(target, .XdndPosition, {app.win, 0, pos, d.time, d.action})
+	}
+	xdrag_step()
+}
+
+handle_xdnd :: proc(type: x11.Atom, words: [5]u32) -> bool {
+	d := &app.xdrag
+	switch type {
+	case atom(.XdndStatus):
+		if words[0] != d.target || d.target == 0 {
+			break
+		}
+		accepted := words[1] & 1 != 0
+		emit("xdrag_status %d %s", words[1] & 1, action_label(words[4]))
+		d.accepted = accepted
+		d.waiting = false
+		xdrag_step()
+	case atom(.XdndFinished):
+		emit("xdrag_finished %d %s", words[1] & 1, action_label(words[2]))
+		app.xdrag = {}
+	case atom(.XdndEnter):
+		app.drop_source = words[0]
+		clear(&app.drop_types)
+		if words[1] & 1 != 0 {
+			x11.get_property(app.conn, app.drop_source, atom(.XdndTypeList), proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error, data: rawptr) {
+				append(&app.drop_types, ..x11.property_u32s(p))
+				drop_entered()
+			})
+			break
+		}
+		for t in ([]u32{words[2], words[3], words[4]}) {
+			if t != x11.NONE {
+				append(&app.drop_types, t)
+			}
+		}
+		drop_entered()
+	case atom(.XdndPosition):
+		app.drop_action = words[4]
+		emit("xdrop_position %d %d %s", words[2] >> 16, words[2] & 0xffff, action_label(words[4]))
+		if app.drop_mode != "silent" {
+			accept := app.drop_mode == "accept"
+			xdnd_message(app.drop_source, .XdndStatus, {app.win, accept ? 3 : 2, 0, 0, accept ? app.drop_action : x11.NONE})
+		}
+	case atom(.XdndLeave):
+		emit("xdrop_leave")
+	case atom(.XdndDrop):
+		want := atom(.UTF8_STRING)
+		for t in app.drop_types {
+			if t == atom(.TEXT_URI_LIST) {
+				want = t
+			}
+		}
+		x11.convert_selection(app.conn, app.win, atom(.XdndSelection), want, atom(._AUTODE_CLIP), words[2])
+	case:
+		return false
+	}
+	return true
+}
+
+// Print the offered types; unknown names are looked up first.
+drop_entered :: proc() {
+	for t in app.drop_types {
+		if _, known := x11.atom_name(app.conn, t); !known {
+			x11.get_atom_name(app.conn, t, proc(conn: ^x11.Connection, name: string, err: ^x11.Error, data: rawptr) {
+				if err == nil {
+					x11.atom_cache_add(&conn.atoms, name, x11.Atom(uintptr(data)))
+				}
+			}, rawptr(uintptr(t)))
+		}
+	}
+	x11.get_input_focus(app.conn, proc(conn: ^x11.Connection, focus: x11.Window, revert_to: u8, err: ^x11.Error, data: rawptr) {
+		names := make([dynamic]string, context.temp_allocator)
+		for t in app.drop_types {
+			append(&names, atom_label(t))
+		}
+		emit("xdrop_enter %s", strings.join(names[:], ",", context.temp_allocator))
+	})
+}
+
+drop_received :: proc(e: x11.Selection_Notify_Event) {
+	if e.property == x11.NONE {
+		emit("xdrop_refused")
+		xdnd_message(app.drop_source, .XdndFinished, {app.win, 0, x11.NONE, 0, 0})
+		return
+	}
+	x11.get_property(app.conn, app.win, e.property, proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error, data: rawptr) {
+		text, _ := strings.replace_all(string(p.value), "\r\n", "\\r\\n", context.temp_allocator)
+		emit("xdrop_data %s %s", atom_label(p.type), text)
+		xdnd_message(app.drop_source, .XdndFinished, {app.win, 1, app.drop_action, 0, 0})
+	}, delete = true)
 }
 
 send_text :: proc(requestor: x11.Window, property, type: x11.Atom, data: []u8) {
@@ -834,6 +1096,7 @@ usage :: proc() -> ! {
 	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]")
 	fmt.eprintln("                  [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]] [--checker]")
 	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard] [--primary]")
+	fmt.eprintln("                  [--drag TEXT [--short-types]] [--drop accept|reject|silent]")
 	os.exit(2)
 }
 
@@ -938,6 +1201,16 @@ main :: proc() {
 			app.clip_latin1 = transmute([]u8)latin1(string(data), context.allocator)
 		case arg == "--get-clipboard":
 			app.get_clipboard = true
+		case arg == "--drag" && has_value:
+			i += 1
+			app.has_drag = true
+			app.clip_utf8 = transmute([]u8)args[i]
+			app.clip_latin1 = transmute([]u8)latin1(args[i], context.allocator)
+		case arg == "--short-types":
+			app.short_types = true
+		case arg == "--drop" && has_value:
+			i += 1
+			app.drop_mode = args[i]
 		case arg == "--primary":
 			app.primary = true
 		case:
