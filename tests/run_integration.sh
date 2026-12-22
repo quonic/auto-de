@@ -569,7 +569,7 @@ SERVER_PID=
 echo "test: two outputs (layout, enter/leave, placement, maximize, fullscreen, popups, captures)"
 for bad in "--output 640x480 --output 320x240+100+0:overlaps" "--output 640x480+10+0:start at x 0" \
 		"--output 640x480 --output 320x240+700+-5:negative" "--size 640x480 --output 320x240:not both" \
-		"--output 640x480@2 --output 320x240:mixed output scales" "--output 64x48:invalid output"; do
+		"--output 64x48:invalid output"; do
 	OUT=$("$AUTODE" run ${bad%%:*} 2>&1) && fail "layout ${bad%%:*} must fail"
 	grep -q "${bad#*:}" <<< "$OUT" || fail "layout ${bad%%:*}: $OUT"
 done
@@ -661,7 +661,7 @@ ctl output_add width=320 height=240 | python3 -I -c "import json,sys; r=json.loa
 wait_output "$HA" 'output_done AUTODE-2 640 0' || fail "HotA did not bind the new output"
 state_is "[o['name'] for o in d['outputs']] == ['AUTODE-1', 'AUTODE-2'] and 'desktop.AUTODE-2' in [e['id'] for e in d['elements']]" || fail "get_state after output_add"
 for bad in "width=320 height=240 x=100 y=0:AUTODE-3 overlaps AUTODE-1" "width=32 height=24:size must be" \
-		"width=320 height=240 x=1000:give both x and y" "width=320 height=240 scale=2:mixed output scales"; do
+		"width=320 height=240 x=1000:give both x and y"; do
 	OUT=$(ctl output_add ${bad%%:*} 2>&1) && fail "output_add ${bad%%:*} must fail"
 	grep -q "${bad#*:}" <<< "$OUT" || fail "output_add ${bad%%:*}: $OUT"
 done
@@ -707,13 +707,61 @@ ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status (output hotplug)"
 SERVER_PID=
 
+echo "test: mixed scales (a scale per output, preferred scales follow the window, captures)"
+OUT=$("$AUTODE" run --output 640x480 --output 320x240@2 --xwayland-native 2>&1) && fail "X native mode with mixed scales must fail"
+grep -q 'X native mode needs one scale on all outputs' <<< "$OUT" || fail "X native mixed scales: $OUT"
+"$AUTODE" run --output 640x480 --output 320x240@2 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+state_is "[(o['name'], o['scale'], o['physical_width'], o['physical_height']) for o in d['outputs']] == [('AUTODE-1', 1.0, 640, 480), ('AUTODE-2', 2.0, 640, 480)]" \
+	|| fail "get_state outputs with mixed scales"
+XA=$(launch_pid "{\"command\":[\"$CLIENT\",\"--auto-scale\",\"--size\",\"160x120\",\"--title\",\"MixA\"]}")
+ctl wait_for_window title=MixA match=exact >/dev/null || fail "MixA window"
+wait_output "$XA" 'preferred_buffer_scale 1' || fail "MixA on AUTODE-1: preferred_buffer_scale 1"
+XF=$(launch_pid "{\"command\":[\"$CLIENT\",\"--fractional\",\"--size\",\"160x120\",\"--title\",\"MixF\"]}")
+ctl wait_for_window title=MixF match=exact >/dev/null || fail "MixF window"
+wait_output "$XF" 'fractional_scale 120' || fail "MixF on AUTODE-1: fractional_scale 120"
+# Moved to the scale-2 output, both learn the new scale and draw again.
+ctl move window_id=1 output=AUTODE-2 x=10 y=10 >/dev/null
+wait_output "$XA" 'preferred_buffer_scale 2' || fail "MixA on AUTODE-2: preferred_buffer_scale 2"
+ctl move window_id=2 output=AUTODE-2 x=10 y=100 >/dev/null
+wait_output "$XF" 'fractional_scale 240' || fail "MixF on AUTODE-2: fractional_scale 240"
+# Across both outputs (most of it on AUTODE-1): its scale is AUTODE-1's, each output
+# draws its part at its own scale.
+ctl move window_id=2 x=500 y=100 >/dev/null
+for _ in $(seq 30); do [[ $(ctl app_output pid="$XF" stream=stdout | grep -o 'fractional_scale 120' | wc -l) == 2 ]] && break; sleep 0.1; done
+[[ $(ctl app_output pid="$XF" stream=stdout | grep -o 'fractional_scale 120' | wc -l) == 2 ]] || fail "MixF across both outputs: back to fractional_scale 120"
+state_is "win(2)['output'] == 'AUTODE-1'" || fail "MixF main output"
+ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+# Captures over both outputs have the highest scale; AUTODE-1 is magnified into them.
+ctl screenshot | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['width'],r['height'],r['scale'])==(1920,960,2.0) else 1)" || fail "whole-desktop capture at mixed scales"
+ctl screenshot output=AUTODE-1 | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['width'],r['height'],r['scale'])==(640,480,1.0) else 1)" || fail "capture of the scale-1 output"
+check_golden mixed_scale_desktop
+check_golden mixed_scale_window window_id=2
+# set_scale with output changes one output.
+ctl set_scale scale=1.5 output=AUTODE-2 | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r['scale'],r['physical_width'],r['physical_height'])==(1.5,480,360) else 1)" \
+	|| fail "set_scale output=AUTODE-2"
+state_is "[o['scale'] for o in d['outputs']] == [1.0, 1.5]" || fail "outputs after set_scale output"
+ctl move window_id=2 output=AUTODE-2 x=10 y=100 >/dev/null
+wait_output "$XF" 'fractional_scale 180' || fail "MixF on AUTODE-2 at 1.5"
+[[ $(ctl app_output pid="$XA" stream=stdout | grep -o 'preferred_buffer_scale 2' | wc -l) == 1 ]] || fail "preferred_buffer_scale sent again although ceil(1.5) is 2"
+ctl wait_for_idle quiet_ms=300 timeout_ms=5000 >/dev/null
+check_golden mixed_scale15_desktop
+OUT=$(ctl set_scale scale=2 output=AUTODE-9 2>&1) && fail "set_scale on an unknown output must fail"
+grep -q 'no output AUTODE-9' <<< "$OUT" || fail "set_scale unknown output: $OUT"
+ctl output_add width=320 height=240 scale=2 | grep -q '"scale":2' || fail "output_add with its own scale"
+ctl quit >/dev/null
+wait "$SERVER_PID" || fail "server exit status (mixed scales)"
+SERVER_PID=
+
 echo "test: nested views (a host window per output, strip, fit, input toggle, view, hotplug)"
 "$AUTODE" run --size 1024x768 --quiet --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
 SERVER_PID=$!
 for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
 OUT=$(ctl view 2>&1) && fail "view must fail in a headless session"
 grep -q 'no nested view' <<< "$OUT" || fail "headless view error: $OUT"
-WAYLAND_DISPLAY=autode-0 "$AUTODE" run --output 320x240 --output 400x300 --interactive --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
+# AUTODE-2 at scale 2: its host window shows a physical buffer through the viewport.
+WAYLAND_DISPLAY=autode-0 "$AUTODE" run --output 320x240 --output 400x300@2 --interactive --quiet --clock 09:30 > "$WORK/nested.out" 2> "$WORK/nested.log" &
 NESTED_PID=$!
 gctl() { AUTODE_CTL=$XDG_RUNTIME_DIR/autode-1.ctl "$AUTODE" ctl "$@"; }
 gstate_is() {
@@ -1224,6 +1272,8 @@ PY
 	ctl wait_for_window title="Auto DE X11 Client" match=exact timeout_ms=10000 >/dev/null || fail "X window in native mode at scale 2"
 	wait_output "$XA" 'screen 1280 960' || fail "X root is not physical in native mode at scale 2"
 	wait_output "$XA" 'xft_dpi 192' || fail "Xft.dpi is not 192 in native mode at scale 2"
+	OUT=$(ctl output_add width=320 height=240 scale=1 2>&1) && fail "a second scale in X native mode must fail"
+	grep -q 'X native mode needs one scale on all outputs' <<< "$OUT" || fail "output_add scale in X native mode: $OUT"
 	wait_output "$XA" 'drawn 640 480' || fail "X client did not draw in native mode at scale 2"
 	wait_output "$XA" 'configure 640 480 40 78 synthetic' || fail "X window position in native mode at scale 2 is not physical"
 	state_is "win(1)['content'] == {'x': 20, 'y': 39, 'width': 320, 'height': 240} and (win(1)['x'], win(1)['y']) == (16, 16)" \
@@ -1330,7 +1380,8 @@ PY
 	grep -q 'xwayland_scale must be native or magnified' <<< "$BAD" || fail "no error for an invalid xwayland_scale"
 
 	echo "test: Xwayland with two outputs (RandR monitors, placement, fullscreen)"
-	"$AUTODE" run --output 640x480 --output 320x240 --quiet --xwayland --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
+	# AUTODE-2 at scale 2: magnified mode keeps the X screen logical at mixed scales.
+	"$AUTODE" run --output 640x480 --output 320x240@2 --quiet --xwayland --clock 12:00 > "$WORK/server.out" 2> "$WORK/server.log" &
 	SERVER_PID=$!
 	for _ in $(seq 50); do grep -q AUTODE_READY "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
 	XR=$(launch_pid '{"command":["./build/x11_client","--randr","--title","XMon1"],"x11":true}')

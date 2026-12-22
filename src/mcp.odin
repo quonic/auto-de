@@ -22,6 +22,7 @@ logical pixel: screen x = x + image_x / scale. At an output scale above 1 (get_s
 reduced to the logical size by default (scale 1); pass scale=1 for the full physical image (scale is then the output scale), and use it
 (with window_id or region) to judge whether text is sharp, because the reduced image hides blur.
 set_scale changes the output scale while apps run (to test how an app handles a scale change); window positions and sizes stay the same.
+Each output can have its own scale (set_scale with output): a window renders at the scale of the output that holds most of it.
 get_state lists every window (id, title, frame and content rectangles, focus) and every desktop UI element with a stable id
 (e.g. "taskbar.start", "taskbar.window.3", "window.3.close", "startmenu.item.0"). Pass such an id as "target" to click/mouse_move
 instead of coordinates; "window.<id>" targets the center of that window's content. Apps run with a US keyboard layout; type_text types any Unicode text.
@@ -112,7 +113,7 @@ TOOLS := []Tool {
 		`{"type":"object","properties":{"open":{"type":"boolean"}}}`},
 	{"add_output", "output_add",
 		"Plug in a new output (monitor) of width x height logical pixels. Without x/y it goes right of the rightmost output, top-aligned. Running apps see the new monitor. Outputs must not overlap and the layout must start at 0,0. Fails while a recording runs. Returns the output (name, x, y, width, height, scale).",
-		`{"type":"object","properties":{"width":{"type":"integer","minimum":320,"maximum":8192},"height":{"type":"integer","minimum":240,"maximum":8192},"x":{"type":"integer","description":"Logical position; give x and y together"},"y":{"type":"integer"}},"required":["width","height"]}`},
+		`{"type":"object","properties":{"width":{"type":"integer","minimum":320,"maximum":8192},"height":{"type":"integer","minimum":240,"maximum":8192},"x":{"type":"integer","description":"Logical position; give x and y together"},"y":{"type":"integer"},"scale":{"type":"number","minimum":1,"maximum":4,"description":"Its own scale; default the primary output's"}},"required":["width","height"]}`},
 	{"remove_output", "output_remove",
 		"Unplug an output. Its windows move to the primary output (same place relative to the output's corner, kept inside; maximized and fullscreen windows stay so). The primary output cannot be removed. Fails while a recording runs.",
 		`{"type":"object","properties":{"output":{"type":"string","description":"Output name from get_state.outputs"}},"required":["output"]}`},
@@ -123,8 +124,8 @@ TOOLS := []Tool {
 		"Control the nested view (only when the session runs with --nested): the windows that show the session on the user's desktop, one per output. zoom sizes every window (1 = the output's size, 0.5 = half), input turns forwarding of the user's mouse and keyboard into the session on or off, strip shows or hides the control strip, output (with --nested=single: one window for all outputs) shows that output. Use it to show the user the output under test. Returns the view state; fails in a headless session.",
 		`{"type":"object","properties":{"zoom":{"type":"number","minimum":0.1,"maximum":4},"input":{"type":"boolean"},"strip":{"type":"boolean"},"output":{"type":"string","description":"Single view only: the output to show (name from get_state.outputs)"}}}`},
 	{"set_scale", "set_scale",
-		"Change the output scale (HiDPI) of the running session, e.g. 2 or 1.5. Apps get the new scale and redraw. Window positions, sizes and all coordinates stay logical (unchanged). Fails while a recording runs. Returns the new scale and the physical size.",
-		`{"type":"object","properties":{"scale":{"type":"number","minimum":1,"maximum":4,"description":"1 to 4, rounded to 1/120"}},"required":["scale"]}`},
+		"Change the output scale (HiDPI) of the running session, e.g. 2 or 1.5: of every output, or of one output. Apps get the new scale and redraw. Window positions, sizes and all coordinates stay logical (unchanged). Fails while a recording runs. Returns the new scale and the physical size.",
+		`{"type":"object","properties":{"scale":{"type":"number","minimum":1,"maximum":4,"description":"1 to 4, rounded to 1/120"},"output":{"type":"string","description":"Only this output (name from get_state.outputs); default every output"}},"required":["scale"]}`},
 }
 
 Mcp :: struct {

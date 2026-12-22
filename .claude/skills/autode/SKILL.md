@@ -132,7 +132,7 @@ timeout, take a screenshot to find out why before you try again.
 - Drag-and-drop works between Wayland apps: `drag` (`mouse_drag`) with enough `steps` and
   `duration_ms`, then check `get_state.last_drop.result` (`finished`). `drop` drops text,
   files or other data from outside onto a window. X11 windows take no drops.
-- Touch and tablets are not supported. Several outputs all have the same scale. See
+- Touch and tablets are not supported. Each output can have its own scale (`--output 1280x720@2`); X native mode needs one scale. See
   `docs/COMPATIBILITY.md` for app-specific notes.
 
 ## 7. Testing at HiDPI

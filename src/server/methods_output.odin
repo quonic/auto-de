@@ -118,6 +118,16 @@ method_output_add :: proc(req: ^Request) {
 	if !output_change_allowed(req) {
 		return
 	}
+	if xwayland_native() && scale120 != primary_output().scale120 {
+		reply_error(req, X_NATIVE_ONE_SCALE)
+		return
+	}
+	if nested.active {
+		if err := nested_check_scale(scale120); err != "" {
+			reply_error(req, err)
+			return
+		}
+	}
 	r := render.Rect{x, y, w, h}
 	if err := output_check(nil, r, fmt.tprintf("AUTODE-%d", output_number + 1), scale120); err != "" {
 		reply_error(req, err)
@@ -170,6 +180,9 @@ method_output_remove :: proc(req: ^Request) {
 	for s in srv.surfaces {
 		if o.slot in s.entered {
 			surface_set_outputs(s, s.entered - {o.slot})
+		}
+		if s.main_output == o {
+			s.main_output = nil // outputs_sweep picks the new one
 		}
 	}
 	if nested.active {

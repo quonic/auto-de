@@ -112,10 +112,10 @@ Magnified is the default; native is `--xwayland-native` (see
   dialog refuses drops. No keyboard modifiers change the action (Shift for move), and Escape
   does not cancel a drag.
 - No touch, no tablets.
-- **Multiple outputs, one scale.** A session can have several outputs (`--output`), but they
-  all have the same scale (`--scale`, 1 to 4, integer or fractional): no per-output or
-  per-window scale yet. Outputs cannot overlap (no mirroring), have no rotation, and all run at
-  60 Hz. The taskbar is on the primary output only. With `--nested` each output has its own
+- **Multiple outputs.** A session can have several outputs (`--output`), each with its own
+  scale (1 to 4, integer or fractional). A window has one scale at a time: that of its main
+  output. X native mode (`--xwayland-native`) needs one scale on every output. Outputs cannot
+  overlap (no mirroring), have no rotation, and all run at 60 Hz. The taskbar is on the primary output only. With `--nested` each output has its own
   host window. See
   [USAGE.md](USAGE.md#multiple-outputs) and [USAGE.md](USAGE.md#hidpi-output-scale).
 - **Fullscreen** (`xdg_toplevel.set_fullscreen`, `_NET_WM_STATE_FULLSCREEN`) covers one whole

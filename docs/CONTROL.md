@@ -44,7 +44,10 @@ Outputs can be added, removed and changed while the session runs (see
 | `get_state` | none | See below |
 
 Without `window_id`, `region` or `output`, a screenshot covers every output: the bounding box of
-the layout, black where no output is.
+the layout, black where no output is. A capture that covers outputs of different scales has the
+highest scale among them (the reply's `scale`); the parts from outputs with a lower scale are
+magnified nearest-neighbour, so their pixels stay unchanged, only enlarged. A capture of one
+output has that output's scale. The same holds for recordings.
 
 `get_state` returns:
 
@@ -230,8 +233,8 @@ X11 windows take no drops and their drags do not reach Wayland windows: XDND is 
 |--------|------------|-------|
 | `start_menu` | `open?` (omit to toggle) | `{open}` |
 | `set_clock` | `text`: `"HH:MM"` to freeze the clock, `""` for the real time | *ok* |
-| `set_scale` | `scale`: the output scale, a number from 1 to 4 (rounded to 1/120, like `--scale`) | `{scale, physical_width, physical_height}`. Changes the scale of the running session: apps get the new `wl_output` mode and scale, `preferred_buffer_scale` and `preferred_scale`, and redraw. Window positions and sizes and all coordinates stay the same (logical); screenshots get the new physical size. The current scale is a no-op. Error `cannot change scale while recording` while a recording runs, and `cannot change scale in X native mode` with `--xwayland-native` |
-| `output_add` | `width`, `height` (logical, 320x240 to 8192x8192), `x?`, `y?` (together; default: right of the rightmost output, top-aligned with it), `scale?` (must equal the other outputs' scale for now) | The new output, as in `get_state.outputs`. Its `wl_output` global is announced to every client; Xwayland adds a RandR monitor. The name is the next free number (`AUTODE-3` after `AUTODE-2`, also when `AUTODE-2` was removed: names are not reused). See [Output hotplug](#output-hotplug) |
+| `set_scale` | `scale`: the output scale, a number from 1 to 4 (rounded to 1/120, like `--scale`); `output?`: only this output (default: every output) | `{scale, physical_width, physical_height}` (of that output, or of the primary output). Changes the scale of the running session: apps get the new `wl_output` mode and scale, `preferred_buffer_scale` and `preferred_scale`, and redraw. Window positions and sizes and all coordinates stay the same (logical); screenshots get the new physical size. The current scale is a no-op. Error `cannot change scale while recording` while a recording runs, and `cannot change scale in X native mode` with `--xwayland-native` |
+| `output_add` | `width`, `height` (logical, 320x240 to 8192x8192), `x?`, `y?` (together; default: right of the rightmost output, top-aligned with it), `scale?` (1 to 4; default: the primary output's scale) | The new output, as in `get_state.outputs`. Its `wl_output` global is announced to every client; Xwayland adds a RandR monitor. The name is the next free number (`AUTODE-3` after `AUTODE-2`, also when `AUTODE-2` was removed: names are not reused). See [Output hotplug](#output-hotplug) |
 | `output_remove` | `output` | *ok*. Windows on the output move to the primary output, surfaces get `wl_surface.leave`, and clients get `wl_registry.global_remove`. Error `cannot remove the primary output` |
 | `output_configure` | `output`, `width?`, `height?`, `x?`, `y?` | The output, as in `get_state.outputs`. A new size and/or position: clients get the `wl_output` geometry and mode and the `zxdg_output_v1` position again. Fullscreen and maximized windows on the output fill it again; other windows move with it and are clamped to it |
 | `view` | `zoom?` (0.1 to 4), `input?`, `strip?`, `output?` | `{mode, output, input, strip, zoom, outputs: [{output, width, height, zoom}]}`. The nested view (`--nested`, `--interactive`): `mode` is `windows` (one host window per output) or `single` (`--nested=single`: one window that shows one output at a time; `output` is the shown output, `""` in `windows` mode). `output` shows that output in the single window and gives `every output has its own window` in `windows` mode. `zoom` sizes every host window to the output's logical size times `zoom`, plus the control strip (a tiling host may keep its own size). `input` turns forwarding of host mouse and keyboard input on or off (off releases the keys and buttons the host pressed). `strip` shows or hides the control strip. In the reply, `width`/`height` are each host window's size and `zoom` its image pixels per session pixel; the top-level `zoom` is the primary output's. Errors: `no nested view` in a headless session, `host cannot scale the view` (`zoom`, `strip`) when the host lacks `wp_viewporter` or `wl_subcompositor`. `get_state.view` has the same object (`null` when headless) |
@@ -337,7 +340,7 @@ Key names are case-insensitive. A single character (`a`, `7`, `/`) is also a key
 | `start_menu` | `start_menu` | |
 | `set_scale` | `set_scale` | |
 | `view` | `view` | |
-| `add_output` | `output_add` | No `scale` (every output has the same scale for now) |
+| `add_output` | `output_add` | |
 | `remove_output` | `output_remove` | |
 | `configure_output` | `output_configure` | |
 

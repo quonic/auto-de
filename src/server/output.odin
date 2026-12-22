@@ -61,8 +61,8 @@ MAX_OUTPUTS :: 16
 // Place the outputs of a layout and check its rules. An output without a position
 // goes to the right of the previous one, top-aligned; one without a scale gets
 // default_scale120. Rules: no overlaps, no negative positions, and the layout starts at
-// x 0 and y 0 (Xwayland's X screen starts at (0, 0)). Gaps are allowed. Until 11.6
-// every output has the same scale.
+// x 0 and y 0 (Xwayland's X screen starts at (0, 0)). Gaps are allowed. Each output can
+// have its own scale.
 output_layout :: proc(specs: []Output_Spec, default_scale120: int) -> (rects: []render.Rect, scales: []int, err: string) {
 	if len(specs) == 0 || len(specs) > MAX_OUTPUTS {
 		return nil, nil, fmt.tprintf("a layout has 1 to %d outputs", MAX_OUTPUTS)
@@ -103,9 +103,6 @@ output_rules :: proc(rects: []render.Rect, scales: []int, names: []string) -> st
 			if !render.rect_empty(render.rect_intersect(r, q)) {
 				return fmt.tprintf("%s overlaps %s", names[i], names[j])
 			}
-		}
-		if scales[i] != scales[0] {
-			return "mixed output scales not supported yet"
 		}
 		min_x, min_y = min(min_x, r.x), min(min_y, r.y)
 	}
@@ -205,24 +202,38 @@ capture_scale120 :: proc(area: render.Rect) -> int {
 }
 
 // Fill dst (the physical area pa at scale scale120) from the output framebuffers.
-// Pixels that no output covers are black. Outputs of another scale are not copied:
-// every output has the same scale until 11.6, which magnifies them.
+// Pixels that no output covers are black. An output of another scale (a lower one: the
+// capture has the highest scale it covers) is magnified nearest-neighbour, so its
+// pixels stay unchanged, only enlarged; the result is the same in every run.
 capture_copy :: proc(dst: ^render.Image, pa: render.Rect, scale120: int) {
 	for &p in dst.pixels {
 		p = 0xff000000
 	}
 	for o in srv.outputs {
-		if o.scale120 != scale120 {
-			continue
-		}
-		op := output_phys_rect(o)
-		r := render.rect_intersect(pa, op)
+		r := render.rect_intersect(pa, render.to_phys_rect(o.rect, scale120)) // o's part, at the capture scale
 		if render.rect_empty(r) {
 			continue
 		}
+		op := output_phys_rect(o) // in o's own physical pixels
+		if o.scale120 == scale120 {
+			for y in r.y ..< r.y + r.h {
+				src := o.fb.pixels[(y - op.y) * o.fb.width + (r.x - op.x):][:r.w]
+				copy(dst.pixels[(y - pa.y) * dst.width + (r.x - pa.x):][:r.w], src)
+			}
+			continue
+		}
+		// Capture pixel d shows o's pixel floor(d * o.scale / scale).
+		xs := make([]int, r.w, context.temp_allocator)
+		for &sx, i in xs {
+			sx = clamp((r.x + i) * o.scale120 / scale120 - op.x, 0, o.fb.width - 1)
+		}
 		for y in r.y ..< r.y + r.h {
-			src := o.fb.pixels[(y - op.y) * o.fb.width + (r.x - op.x):][:r.w]
-			copy(dst.pixels[(y - pa.y) * dst.width + (r.x - pa.x):][:r.w], src)
+			sy := clamp(y * o.scale120 / scale120 - op.y, 0, o.fb.height - 1)
+			src := o.fb.pixels[sy * o.fb.width:][:o.fb.width]
+			row := dst.pixels[(y - pa.y) * dst.width + (r.x - pa.x):][:r.w]
+			for sx, i in xs {
+				row[i] = src[sx]
+			}
 		}
 	}
 }
@@ -470,6 +481,7 @@ window_output :: proc(w: ^Window) -> ^Output {
 outputs_sweep :: proc() {
 	for s in srv.surfaces {
 		s.want_outputs = {}
+		s.want_main = nil
 	}
 	for w in srv.windows {
 		s := window_surface(w)
@@ -479,25 +491,35 @@ outputs_sweep :: proc() {
 		if w.minimized {
 			sweep_keep(s)
 		} else if x, y, ok := surface_screen_pos(s); ok {
-			sweep_mark(s, x, y)
+			sweep_mark(s, x, y, window_output(w)) // the whole window renders at its main output's scale
 		}
 	}
 	for o in srv.overlays {
 		if s := overlay_surface(o); s != nil {
 			if x, y, ok := surface_screen_pos(s); ok {
-				sweep_mark(s, x, y)
+				w, h := surface_size(s)
+				sweep_mark(s, x, y, output_of_rect({x, y, max(w, 1), max(h, 1)}))
 			}
 		}
 	}
+	pointer_output, _, _ := output_nearest(seat.px, seat.py)
 	if s := seat.cursor_surface; s != nil && !seat.cursor_hidden {
-		sweep_mark(s, int(seat.px) - seat.cursor_hot_x, int(seat.py) - seat.cursor_hot_y)
+		sweep_mark(s, int(seat.px) - seat.cursor_hot_x, int(seat.py) - seat.cursor_hot_y, pointer_output)
 	}
 	if s := drag.icon; s != nil {
-		sweep_mark(s, int(seat.px) + drag.icon_x, int(seat.py) + drag.icon_y)
+		sweep_mark(s, int(seat.px) + drag.icon_x, int(seat.py) + drag.icon_y, pointer_output)
 	}
 	for s in srv.surfaces {
+		// A surface that is not shown keeps its main output (and scale).
+		rescale := s.want_main != nil && s.want_main != s.main_output
+		if rescale {
+			s.main_output = s.want_main
+		}
 		if s.want_outputs != s.entered {
 			surface_set_outputs(s, s.want_outputs)
+		}
+		if rescale {
+			surface_rescale(s)
 		}
 	}
 }
@@ -505,7 +527,8 @@ outputs_sweep :: proc() {
 // A surface tree with its top-left at logical (x, y): each surface wants the outputs
 // its rect overlaps. A surface without content yet counts as the point (x, y).
 @(private = "file")
-sweep_mark :: proc(s: ^Surface, x, y: int) {
+sweep_mark :: proc(s: ^Surface, x, y: int, main: ^Output) {
+	s.want_main = main
 	w, h := surface_size(s)
 	r := render.Rect{x, y, max(w, 1), max(h, 1)}
 	for o in srv.outputs {
@@ -515,7 +538,7 @@ sweep_mark :: proc(s: ^Surface, x, y: int) {
 	}
 	for c in s.stack {
 		if c != s && c.sub != nil {
-			sweep_mark(c, x + c.sub.x, y + c.sub.y)
+			sweep_mark(c, x + c.sub.x, y + c.sub.y, main)
 		}
 	}
 }
@@ -523,6 +546,7 @@ sweep_mark :: proc(s: ^Surface, x, y: int) {
 @(private = "file")
 sweep_keep :: proc(s: ^Surface) {
 	s.want_outputs = s.entered
+	s.want_main = s.main_output
 	for c in s.stack {
 		if c != s {
 			sweep_keep(c)
@@ -554,7 +578,8 @@ surface_set_outputs :: proc(s: ^Surface, want: Output_Set) {
 	if want != {} && !s.preferred_sent {
 		s.preferred_sent = true
 		if s.obj.version >= 6 {
-			wl.wl_surface_send_preferred_buffer_scale(s.obj, i32(client_buffer_scale(s.client, surface_scale120(s))))
+			s.told_buffer_scale = client_buffer_scale(s.client, surface_scale120(s))
+			wl.wl_surface_send_preferred_buffer_scale(s.obj, i32(s.told_buffer_scale))
 			wl.wl_surface_send_preferred_buffer_transform(s.obj, u32(wl.Wl_Output_Transform.normal))
 		}
 	}

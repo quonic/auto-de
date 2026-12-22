@@ -103,6 +103,14 @@ run :: proc(opts: Options) -> int {
 		log("%s", lerr)
 		return 2
 	}
+	if opts.xwayland_native {
+		for s in scales {
+			if s != scales[0] {
+				log("%s", X_NATIVE_ONE_SCALE)
+				return 2
+			}
+		}
+	}
 	for r, i in rects {
 		output_create(r, scales[i])
 	}
