@@ -20,6 +20,7 @@ Options :: struct {
 	isolate_home: bool, // launch every app with a fresh, empty HOME
 	nested:      bool, // show the session in a window on the host desktop
 	interactive: bool, // nested: forward host input into the session
+	view_single: bool, // nested: one host window that shows one output at a time
 	xwayland:    bool, // run X11 apps through Xwayland (started on the first X connection)
 	xwayland_native: bool, // X native mode: X apps render at the physical size (xwm_scale.odin)
 	scale120:    int,  // output scale in 120ths (0 = 1)
@@ -135,7 +136,7 @@ run :: proc(opts: Options) -> int {
 		cleanup()
 		return 1
 	}
-	if opts.nested && !nested_init(opts.interactive) {
+	if opts.nested && !nested_init(opts.interactive, opts.view_single) {
 		cleanup()
 		return 1
 	}

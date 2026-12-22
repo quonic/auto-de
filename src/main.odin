@@ -6,7 +6,7 @@ import "core:os"
 import "autode:server"
 
 USAGE :: `usage:
-  autode run [--size WxH | --output WxH[@N][+X+Y] ...] [--scale N] [--config FILE] [--clock HH:MM] [--nested | --interactive] [--xwayland] [--xwayland-native] [--debug] [--quiet] [-- command args...]
+  autode run [--size WxH | --output WxH[@N][+X+Y] ...] [--scale N] [--config FILE] [--clock HH:MM] [--nested[=single] | --interactive[=single]] [--xwayland] [--xwayland-native] [--debug] [--quiet] [-- command args...]
       Start a session (headless by default). Prints "AUTODE_READY display=... control=..." when ready.
       --size WxH      one output of this logical size (default 1920x1080)
       --output WxH[@N][+X+Y]  an output; repeat for more. The first is the primary
@@ -15,8 +15,10 @@ USAGE :: `usage:
       --scale N       output scale 1 to 4, also fractional (1.25, 1.5; rounded to 1/120): apps
                       render N times larger in physical pixels; --size, the window manager
                       and the control API stay logical
-      --nested        also show the session in a window on your desktop (view only)
-      --interactive   like --nested, and forward your mouse/keyboard into the session
+      --nested        also show the session on your desktop, one window per output
+                      (input off); --nested=single: one window that shows one output
+      --interactive   like --nested, with your mouse/keyboard forwarded (input on);
+                      --interactive=single: one window
       --config FILE   INI file with [session] clock=/xwayland=/xwayland_scale=/scale=,
                       [output.N] size=/scale=/position= and [app.*] name=/exec= start menu entries
       --clock HH:MM   freeze the taskbar clock (for deterministic screenshots)
@@ -29,7 +31,7 @@ USAGE :: `usage:
   autode ctl [--socket PATH] [--out FILE] <method> [{json params} | key=value ...]
       Send one control request and print the JSON response.
       --out FILE writes a screenshot's PNG to FILE instead of printing base64.
-  autode mcp [--attach CTL_SOCKET] [--size WxH | --output ...] [--scale N] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested] [--xwayland] [--xwayland-native]
+  autode mcp [--attach CTL_SOCKET] [--size WxH | --output ...] [--scale N] [--config FILE] [--clock HH:MM] [--isolate-home] [--nested[=single]] [--xwayland] [--xwayland-native]
       MCP server on stdio for AI agents. Starts its own headless session unless --attach is given.
 `
 
@@ -79,11 +81,13 @@ cmd_run :: proc(args: []string) -> int {
 		case a == "--xwayland-native":
 			opts.xwayland = true
 			opts.xwayland_native = true
-		case a == "--nested":
+		case a == "--nested" || a == "--nested=single":
 			opts.nested = true
-		case a == "--interactive":
+			opts.view_single ||= a == "--nested=single"
+		case a == "--interactive" || a == "--interactive=single":
 			opts.nested = true
 			opts.interactive = true
+			opts.view_single ||= a == "--interactive=single"
 		case a == "--clock" && i + 1 < len(args):
 			i += 1
 			opts.clock = args[i]
@@ -108,6 +112,7 @@ cmd_run :: proc(args: []string) -> int {
 			}
 			opts.xwayland = opts.xwayland || cfg.xwayland
 			opts.xwayland_native = opts.xwayland_native || cfg.xwayland_native
+			opts.view_single = opts.view_single || cfg.view_single
 			config_outputs = cfg.outputs[:]
 		case a == "--scale" && i + 1 < len(args):
 			i += 1

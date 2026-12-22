@@ -1293,16 +1293,30 @@ Notes on what was built:
 
 #### 11.5 Single view
 
-- [ ] `--nested=single` and `--interactive=single` (or `[session] view = single`): one host window
+- [x] `--nested=single` and `--interactive=single` (or `[session] view = single`): one host window
       that shows one output at a time. The window size follows the shown output.
-- [ ] The strip gets the output switcher: `◀` / `▶` buttons and the name of the shown output.
-- [ ] `view{output}` shows that output. In per-output mode, `view{output}` gives
+- [x] The strip gets the output switcher: `◀` / `▶` buttons and the name of the shown output.
+- [x] `view{output}` shows that output. In per-output mode, `view{output}` gives
       `every output has its own window` (a Wayland client cannot raise its own window without
       an activation token).
-- [ ] When the automation pointer moves to an output that is not shown, the view does not switch
+- [x] When the automation pointer moves to an output that is not shown, the view does not switch
       by itself (the user or `view` decides). The strip shows the pointer's output name.
-- [ ] Tests with the host session: switch outputs with the strip and with `view{output}`,
+- [x] Tests with the host session: switch outputs with the strip and with `view{output}`,
       input mapping on the second output.
+
+Notes on what was built:
+
+- Single mode is one `Nested_View` whose output changes (`nested_view_show`): new image
+  buffers of the output's physical size, the title `Auto DE (autode-1, AUTODE-2)`, and the
+  output's zoom size (unless the host fixes the size with a maximized, fullscreen or tiled
+  state). `◀` / `▶` wrap around.
+- The strip says `AUTODE-2 (pointer on AUTODE-1)` while the pointer is on another output (the
+  size and scale are left out then, so it fits a narrow window), checked in `nested_tick`.
+- `view` replies `output` (the shown output, `""` in windows mode); `get_state.view` too.
+- In single mode `output_add` opens no window; `output_remove` of the shown output shows the
+  primary output.
+- The strip buttons got narrower (they now fit `◀` / `▶` and the text at 320 pixels); the
+  11.4 golden changed with them.
 
 #### 11.6 Mixed DPI (a scale per output)
 

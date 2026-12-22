@@ -43,7 +43,8 @@ cat "$XDG_RUNTIME_DIR/out"   # AUTODE_READY display=autode-0 control=/tmp/ade.XX
   `XDG_RUNTIME_DIR` is too long.
 - Options: `--isolate-home` gives every app a fresh empty `HOME`. `--config file.ini` sets Start
   menu entries. `--nested` shows the session on the user's desktop, one window per output (`view zoom=0.5`
-  resizes them, `view input=false` takes the user's hands off the session). `--xwayland`
+  resizes them, `view input=false` takes the user's hands off the session); `--nested=single`
+  shows one output at a time (`view output=AUTODE-2` switches). `--xwayland`
   lets X11 apps run (see section 6). The default screen is 1920x1080; `--size WxH` changes it.
   `--scale N` runs a HiDPI screen (see section 7). `--output WxH` (repeated) gives several
   monitors side by side: `get_state.outputs` lists them, a new window opens on the output with

@@ -15,6 +15,11 @@ package server
 // host keys go into the session (--interactive starts with it on, --nested with it
 // off); with input off, the automation pointer is drawn into the image instead.
 //
+// Single mode (--nested=single, 11.5) has one host window that shows one output at a
+// time: the strip gets ◀ / ▶ to switch, and names the output the pointer is on when it
+// is not the shown one. The view never switches by itself; the user or view {output}
+// decides. The window size follows the shown output (its zoom size).
+//
 // A host without wp_viewporter or wl_subcompositor gets fixed-size windows of the
 // output's logical size, without strip or zoom (the image is the toplevel surface).
 
@@ -72,6 +77,8 @@ Strip_Button :: enum {
 	Zoom_100,
 	Zoom_50,
 	Input,
+	Prev, // single mode: the output before
+	Next, // single mode: the output after
 }
 
 Nested_Part :: enum {
@@ -86,6 +93,8 @@ Nested :: struct {
 	input:         bool, // host input goes to the session
 	fit:           bool, // the host has wp_viewporter and wl_subcompositor: strip, zoom, resize
 	strip:         bool, // show the control strip
+	single:        bool, // one view that shows one output at a time
+	pointer_output: ^Output, // single mode: the pointer's output as the strip shows it
 	zoom:          f64,  // the zoom the windows were last sized for
 	conn:          ^wl.Connection,
 	watch:         Watch,
@@ -110,7 +119,7 @@ Nested :: struct {
 
 nested: Nested
 
-nested_init :: proc(interactive: bool) -> bool {
+nested_init :: proc(interactive, single: bool) -> bool {
 	host := os.get_env("WAYLAND_DISPLAY", context.temp_allocator)
 	if host == "" {
 		log("--nested needs a host Wayland session (WAYLAND_DISPLAY is not set)")
@@ -127,6 +136,7 @@ nested_init :: proc(interactive: bool) -> bool {
 	}
 	nested.conn = conn
 	nested.input = interactive
+	nested.single = single
 	nested.strip = true
 	nested.zoom = 1
 	registry := wl.wl_display_get_registry(conn.display)
@@ -147,6 +157,9 @@ nested_init :: proc(interactive: bool) -> bool {
 	for o in srv.outputs {
 		if !nested_view_open(o) {
 			return false
+		}
+		if single {
+			break // the primary output first
 		}
 	}
 	if !wl.connection_roundtrip(conn) {
@@ -201,7 +214,7 @@ nested_view_open :: proc(o: ^Output) -> bool {
 	v.toplevel = wl.xdg_surface_get_toplevel(v.xdg)
 	v.toplevel.data = v
 	v.toplevel.handlers = &nested_toplevel_events
-	wl.xdg_toplevel_set_title(v.toplevel, fmt.tprintf("Auto DE (%s, %s)", srv.display_name, o.name))
+	wl.xdg_toplevel_set_title(v.toplevel, nested_title(o))
 	wl.xdg_toplevel_set_app_id(v.toplevel, "autode")
 	if nested.deco_mgr != nil {
 		deco := wl.zxdg_decoration_manager_v1_get_toplevel_decoration(nested.deco_mgr, v.toplevel)
@@ -224,6 +237,58 @@ nested_view_open :: proc(o: ^Output) -> bool {
 		return false
 	}
 	return true
+}
+
+nested_title :: proc(o: ^Output) -> string {
+	return fmt.tprintf("Auto DE (%s, %s)", srv.display_name, o.name)
+}
+
+// An output was added (output_add): its own host window, except in single mode.
+nested_output_added :: proc(o: ^Output) {
+	if !nested.single && !nested_view_open(o) {
+		log("nested: cannot open a host window for %s", o.name)
+	}
+}
+
+// An output is about to be removed (output_remove): its window closes; in single mode a
+// view that shows it shows the primary output instead.
+nested_output_removed :: proc(o: ^Output) {
+	if nested.single {
+		if v := nested_view_of(o); v != nil {
+			nested_view_show(v, primary_output())
+		}
+		if nested.pointer_output == o {
+			nested.pointer_output = nil
+		}
+		return
+	}
+	nested_view_close(o)
+}
+
+// Single mode: show another output in the view. The window takes the new output's zoom
+// size (unless the host fixes it), and the image buffers its physical size.
+nested_view_show :: proc(v: ^Nested_View, o: ^Output) {
+	if v.output == o {
+		return
+	}
+	v.output = o
+	wl.xdg_toplevel_set_title(v.toplevel, nested_title(o))
+	if nested.fit && !v.cfg_forced {
+		v.win_w, v.win_h = nested_zoom_size(v, nested.zoom)
+	}
+	nested_output_changed(o)
+}
+
+// Single mode: the output before or after the shown one (wrapping around).
+@(private = "file")
+nested_view_step :: proc(v: ^Nested_View, step: int) {
+	n := len(srv.outputs)
+	for o, i in srv.outputs {
+		if o == v.output {
+			nested_view_show(v, srv.outputs[(i + step + n) % n])
+			return
+		}
+	}
 }
 
 // Close the host window of an output (output_remove). Closing it from the host instead
@@ -444,17 +509,25 @@ nested_view_layout :: proc(v: ^Nested_View) {
 @(private = "file")
 strip_button_rect :: proc(b: Strip_Button) -> render.Rect {
 	switch b {
-	case .Zoom_100: return {4, 3, 44, 18}
-	case .Zoom_50:  return {50, 3, 44, 18}
-	case .Input:    return {98, 3, 52, 18}
+	case .Zoom_100: return {4, 3, 38, 18}
+	case .Zoom_50:  return {44, 3, 32, 18}
+	case .Input:    return {78, 3, 46, 18}
+	case .Prev:     return {128, 3, 18, 18}
+	case .Next:     return {148, 3, 18, 18}
 	}
 	return {}
+}
+
+// The buttons the strip shows: the output switcher only in single mode.
+@(private = "file")
+strip_has :: proc(b: Strip_Button) -> bool {
+	return nested.single || (b != .Prev && b != .Next)
 }
 
 @(private = "file")
 strip_button_at :: proc(x, y: f64) -> Maybe(Strip_Button) {
 	for b in Strip_Button {
-		if render.rect_contains(strip_button_rect(b), int(x), int(y)) {
+		if strip_has(b) && render.rect_contains(strip_button_rect(b), int(x), int(y)) {
 			return b
 		}
 	}
@@ -478,8 +551,11 @@ nested_draw_strip :: proc(v: ^Nested_View) {
 	if nested.strip {
 		render.fill_rect(cv, render.Rect{0, 0, v.win_w, STRIP_H}, render.C_FACE)
 		render.fill_rect(cv, render.Rect{0, STRIP_H - 1, v.win_w, 1}, render.C_SHADOW)
-		labels := [Strip_Button]string{.Zoom_100 = "100%", .Zoom_50 = "50%", .Input = "Input"}
+		labels := [Strip_Button]string{.Zoom_100 = "100%", .Zoom_50 = "50%", .Input = "Input", .Prev = "", .Next = ""}
 		for btn in Strip_Button {
+			if !strip_has(btn) {
+				continue
+			}
 			r := strip_button_rect(btn)
 			held := v.pressed == btn
 			down := held || (btn == .Input && nested.input)
@@ -489,11 +565,24 @@ nested_draw_strip :: proc(v: ^Nested_View) {
 			d := down ? 1 : 0
 			render.draw_text(cv, btn == .Input && nested.input ? FONT_BOLD : FONT, r.x + (r.w - tw) / 2 + d,
 				r.y + (r.h - FONT.height) / 2 + d, labels[btn], render.C_BLACK, r)
+			if btn == .Prev || btn == .Next {
+				// A black triangle, 4 rows, pointing left or right.
+				cx, cy := r.x + r.w / 2 + d, r.y + r.h / 2 + d
+				for i in 0 ..< 4 {
+					x := btn == .Prev ? cx - 2 + i : cx + 1 - i
+					render.fill_rect(cv, render.Rect{x, cy - i, 1, 2 * i + 1}, render.C_BLACK)
+				}
+			}
 		}
 		o := v.output
 		info := fmt.tprintf("%s %dx%d @%s", o.name, o.rect.w, o.rect.h, scale_text(o.scale120))
-		clip := render.Rect{158, 0, max(v.win_w - 162, 0), STRIP_H}
-		render.draw_text(cv, FONT, 158, (STRIP_H - FONT.height) / 2, render.fit_text(FONT, info, clip.w), render.C_BLACK, clip)
+		if po := nested.pointer_output; nested.single && po != nil && po != o {
+			// Instead of the size, so a narrow window still shows it.
+			info = fmt.tprintf("%s (pointer on %s)", o.name, po.name)
+		}
+		tx := nested.single ? 172 : 130
+		clip := render.Rect{tx, 0, max(v.win_w - tx - 4, 0), STRIP_H}
+		render.draw_text(cv, FONT, tx, (STRIP_H - FONT.height) / 2, render.fit_text(FONT, info, clip.w), render.C_BLACK, clip)
 	}
 	b.busy = true
 	if nested.compositor.version >= 3 {
@@ -568,6 +657,18 @@ nested_release_host_input :: proc() {
 nested_tick :: proc() {
 	if !nested.active {
 		return
+	}
+	if nested.single {
+		// The strip names the pointer's output when it is not the shown one.
+		po, _, _ := output_nearest(seat.px, seat.py)
+		if po != nested.pointer_output {
+			nested.pointer_output = po
+			for v in nested.views {
+				if v.configured && nested.fit {
+					nested_draw_strip(v)
+				}
+			}
+		}
 	}
 	rendered := false
 	for v in nested.views {
@@ -793,6 +894,8 @@ nested_strip_release :: proc(v: ^Nested_View, act: bool) {
 		case .Zoom_100: nested_set_zoom(1)
 		case .Zoom_50:  nested_set_zoom(0.5)
 		case .Input:    nested_set_input(!nested.input)
+		case .Prev:     nested_view_step(v, -1)
+		case .Next:     nested_view_step(v, 1)
 		}
 	}
 	if v.configured {
@@ -913,7 +1016,8 @@ View_Output_Info :: struct {
 }
 
 View_Info :: struct {
-	mode:    string, // "windows": one host window per output
+	mode:    string, // "windows": one host window per output; "single": one for all
+	output:  string, // single mode: the shown output ("" in windows mode)
 	input:   bool,
 	strip:   bool,
 	zoom:    f64, // that of the primary output's window
@@ -929,11 +1033,14 @@ view_zoom :: proc(v: ^Nested_View) -> f64 {
 }
 
 view_info :: proc() -> View_Info {
-	info := View_Info{mode = "windows", input = nested.input, strip = nested.fit && nested.strip, zoom = 1}
+	info := View_Info{mode = nested.single ? "single" : "windows", input = nested.input, strip = nested.fit && nested.strip, zoom = 1}
+	if nested.single && len(nested.views) > 0 {
+		info.output = nested.views[0].output.name
+	}
 	outs := make([]View_Output_Info, len(nested.views), context.temp_allocator)
 	for v, i in nested.views {
 		outs[i] = {v.output.name, v.win_w, v.win_h, view_zoom(v)}
-		if v.output == primary_output() {
+		if v.output == primary_output() || nested.single {
 			info.zoom = outs[i].zoom
 		}
 	}
@@ -941,9 +1048,10 @@ view_info :: proc() -> View_Info {
 	return info
 }
 
-// view {zoom?, input?, strip?}: zoom (0.1 to 4) sizes every host window to the output
-// scaled plus the strip; input turns host input forwarding on or off; strip shows or
-// hides the control strip. Replies the view state.
+// view {zoom?, input?, strip?, output?}: zoom (0.1 to 4) sizes every host window to the
+// output scaled plus the strip; input turns host input forwarding on or off; strip shows
+// or hides the control strip; output (single mode) shows that output. Replies the view
+// state.
 method_view :: proc(req: ^Request) {
 	if !nested.active {
 		reply_error(req, "no nested view")
@@ -952,6 +1060,18 @@ method_view :: proc(req: ^Request) {
 	zoom, has_zoom := param_f64(req, "zoom")
 	strip, has_strip := param_bool(req, "strip")
 	input, has_input := param_bool(req, "input")
+	show, has_show := param_string(req, "output")
+	shown: ^Output
+	if has_show {
+		if !nested.single {
+			reply_error(req, "every output has its own window")
+			return
+		}
+		if shown = find_output(show); shown == nil {
+			reply_error(req, fmt.tprintf("no output %s", show))
+			return
+		}
+	}
 	if (has_zoom || has_strip) && !nested.fit {
 		reply_error(req, "host cannot scale the view")
 		return
@@ -965,6 +1085,9 @@ method_view :: proc(req: ^Request) {
 	}
 	if has_strip {
 		nested_set_strip(strip)
+	}
+	if shown != nil {
+		nested_view_show(nested.views[0], shown)
 	}
 	if has_zoom {
 		nested_set_zoom(zoom)

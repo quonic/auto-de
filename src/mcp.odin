@@ -120,8 +120,8 @@ TOOLS := []Tool {
 		"Change an output's size and/or position (logical pixels). Apps get the new mode; maximized and fullscreen windows on it fill it again, other windows move with it and stay inside. Fails while a recording runs. Returns the output.",
 		`{"type":"object","properties":{"output":{"type":"string","description":"Output name from get_state.outputs"},"width":{"type":"integer","minimum":320,"maximum":8192},"height":{"type":"integer","minimum":240,"maximum":8192},"x":{"type":"integer"},"y":{"type":"integer"}},"required":["output"]}`},
 	{"view", "view",
-		"Control the nested view (only when the session runs with --nested): the windows that show the session on the user's desktop, one per output. zoom sizes every window (1 = the output's size, 0.5 = half), input turns forwarding of the user's mouse and keyboard into the session on or off, strip shows or hides the control strip. Use it to show the user the output under test. Returns the view state; fails in a headless session.",
-		`{"type":"object","properties":{"zoom":{"type":"number","minimum":0.1,"maximum":4},"input":{"type":"boolean"},"strip":{"type":"boolean"}}}`},
+		"Control the nested view (only when the session runs with --nested): the windows that show the session on the user's desktop, one per output. zoom sizes every window (1 = the output's size, 0.5 = half), input turns forwarding of the user's mouse and keyboard into the session on or off, strip shows or hides the control strip, output (with --nested=single: one window for all outputs) shows that output. Use it to show the user the output under test. Returns the view state; fails in a headless session.",
+		`{"type":"object","properties":{"zoom":{"type":"number","minimum":0.1,"maximum":4},"input":{"type":"boolean"},"strip":{"type":"boolean"},"output":{"type":"string","description":"Single view only: the output to show (name from get_state.outputs)"}}}`},
 	{"set_scale", "set_scale",
 		"Change the output scale (HiDPI) of the running session, e.g. 2 or 1.5. Apps get the new scale and redraw. Window positions, sizes and all coordinates stay logical (unchanged). Fails while a recording runs. Returns the new scale and the physical size.",
 		`{"type":"object","properties":{"scale":{"type":"number","minimum":1,"maximum":4,"description":"1 to 4, rounded to 1/120"}},"required":["scale"]}`},
@@ -148,7 +148,7 @@ cmd_mcp :: proc(args: []string) -> int {
 		case (a == "--size" || a == "--output" || a == "--scale" || a == "--config" || a == "--clock") && i + 1 < len(args):
 			append(&run_args, a, args[i + 1])
 			i += 1
-		case a == "--isolate-home" || a == "--nested" || a == "--xwayland" || a == "--xwayland-native":
+		case a == "--isolate-home" || a == "--nested" || a == "--nested=single" || a == "--xwayland" || a == "--xwayland-native":
 			append(&run_args, a)
 		case:
 			fmt.eprintfln("autode mcp: unknown option %q", a)

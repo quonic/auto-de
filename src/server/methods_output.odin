@@ -126,8 +126,8 @@ method_output_add :: proc(req: ^Request) {
 	o := output_create(r, scale120)
 	output_add_global(o)
 	announce_global(o.global)
-	if nested.active && !nested_view_open(o) {
-		log("nested: cannot open a host window for %s", o.name)
+	if nested.active {
+		nested_output_added(o)
 	}
 	output_change_done()
 	reply(req, output_info(o))
@@ -173,7 +173,7 @@ method_output_remove :: proc(req: ^Request) {
 		}
 	}
 	if nested.active {
-		nested_view_close(o)
+		nested_output_removed(o)
 	}
 	output_detach(o)
 	for x, i in srv.outputs {
