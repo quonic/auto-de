@@ -126,8 +126,6 @@ Found and fixed during these checks (all of them also with one output):
   told apart from a real change yet, so idle may take one extra blink period. Spinners and
   animations (more than two states) still count as activity. `strict=true` restores "any commit".
   `wait_for_stable` compares screen pixels and still sees carets: give it a region without one.
-- **Synchronized subsurfaces** are applied immediately instead of with the parent commit
-  (positions do wait for the parent). This can show a torn intermediate frame, never a wrong final one.
 - **X11 apps need `--xwayland`** (see [USAGE.md](USAGE.md#x11-apps-xwayland)). Without it,
   X11-only apps don't run; most toolkits pick Wayland automatically because `DISPLAY` is unset
   and `GDK_BACKEND`/`QT_QPA_PLATFORM`/`SDL_VIDEODRIVER` are set. With it, X11 windows are
@@ -191,4 +189,5 @@ Found and fixed during these checks (all of them also with one output):
   the app (`dmabuf import failed: mmap failed: EPERM` in the log, `Lost connection to Wayland
   compositor` from the app). `launch` therefore sets `GSK_RENDERER=gl`; `launch` env can set
   another renderer (`cairo`, `vulkan`). A GTK 4 app that is not started with `launch` needs
-  the variable in its own environment.
+  the variable in its own environment. Other Vulkan apps fail the same way: launch mpv with
+  `--gpu-api=opengl` or `--vo=wlshm`.

@@ -18,10 +18,15 @@ Surface :: struct {
 	client:       ^Client,
 
 	// pending state (applied on commit)
-	p_buffer:     ^Buffer,
-	p_attached:   bool,
+	p_buffer:     ^Buffer, // for pending.attached; nil: no content
 	p_dx, p_dy:   i32,
-	p_frames:     [dynamic]^wl.Object,
+	pending:      Surface_State,
+
+	// commits of a synchronized subsurface, until its parent's state is applied
+	has_cache:    bool,
+	cached:       Surface_State,
+	cached_empty: bool, // for cached.attached: no content, else cached_image
+	cached_image: render.Image, // a copy, so the client gets its buffer back at once
 
 	// current state
 	texture:      render.Image, // copy of the last committed buffer
@@ -39,6 +44,7 @@ Surface :: struct {
 	p_xwl_serial: u64,
 	xwl_window:   ^X11_Window, // the paired X window (role Xwayland), nil until paired
 	stack:        [dynamic]^Surface, // self + subsurfaces, bottom to top (empty = no children)
+	p_stack:      [dynamic]^Surface, // the stack after the next commit (empty = no change)
 	entered:      Output_Set, // the outputs it got wl_surface.enter for (outputs_sweep)
 	want_outputs: Output_Set, // outputs_sweep scratch
 	preferred_sent: bool,     // preferred_buffer_scale/transform were sent (first enter)
@@ -47,25 +53,31 @@ Surface :: struct {
 	told_buffer_scale: int,   // the preferred_buffer_scale it got last (0: none)
 	told_fractional:   int,   // the wp_fractional_scale_v1 preferred_scale it got last (0: none)
 
-	// buffer scale and viewport (pending -> current on commit)
-	p_scale:      int,
+	// buffer scale and viewport
 	scale:        int,
 	viewport:     ^wl.Object,
-	p_vp_src:     Rect_F,
-	p_vp_dst_w:   int,
-	p_vp_dst_h:   int,
-	p_vp_changed: bool,
 	vp_src:       Rect_F,
 	vp_dst_w:     int,
 	vp_dst_h:     int,
 	fractional:   ^wl.Object, // wp_fractional_scale_v1 (fractional.odin)
 
-	// input region (pending -> current on commit); unset = the whole surface
-	p_input:      [dynamic]Region_Op,
-	p_input_set:  bool,
-	p_input_new:  bool,
+	// input region; unset = the whole surface
 	input:        [dynamic]Region_Op,
 	input_set:    bool,
+}
+
+// Double-buffered state, without the content.
+Surface_State :: struct {
+	attached:   bool, // new content (or none)
+	frames:     [dynamic]^wl.Object,
+	scale:      int, // 0 = no change
+	vp_changed: bool,
+	vp_src:     Rect_F, // the viewport values stay after a commit: a client may set only one of them
+	vp_dst_w:   int,
+	vp_dst_h:   int,
+	input_new:  bool,
+	input:      [dynamic]Region_Op,
+	input_set:  bool,
 }
 
 // A wl_region is kept as the list of its add/subtract requests; a point is in
@@ -160,14 +172,16 @@ surface_destroyed :: proc(obj: ^wl.Object) {
 		s.xdg.surface = nil
 	}
 	if !obj.conn.closing {
-		for cb in s.p_frames { wl.object_destroy(cb) }
+		for cb in s.pending.frames { wl.object_destroy(cb) }
+		for cb in s.cached.frames { wl.object_destroy(cb) }
 		for cb in s.frames { wl.object_destroy(cb) }
 	}
-	delete(s.p_frames)
+	surface_state_destroy(&s.pending)
+	surface_state_destroy(&s.cached)
 	delete(s.frames)
-	delete(s.p_input)
 	delete(s.input)
 	render.image_destroy(&s.texture)
+	render.image_destroy(&s.cached_image)
 	for x, i in srv.surfaces {
 		if x == s {
 			ordered_remove(&srv.surfaces, i)
@@ -183,7 +197,7 @@ surface_requests := wl.Wl_Surface_Requests {
 	attach = proc(obj: ^wl.Object, buffer: ^wl.Object, x: i32, y: i32) {
 		s := surface_from(obj)
 		s.p_buffer = buffer == nil ? nil : (^Buffer)(buffer.data)
-		s.p_attached = true
+		s.pending.attached = true
 		if obj.version < 5 {
 			// Since version 5 x, y must be 0 and offset moves the surface: keep its value.
 			s.p_dx = x
@@ -194,18 +208,18 @@ surface_requests := wl.Wl_Surface_Requests {
 	damage_buffer = proc(obj: ^wl.Object, x: i32, y: i32, width: i32, height: i32) {},
 	frame = proc(obj: ^wl.Object, callback: ^wl.Object) {
 		s := surface_from(obj)
-		append(&s.p_frames, callback)
+		append(&s.pending.frames, callback)
 	},
 	set_opaque_region = proc(obj: ^wl.Object, region: ^wl.Object) {},
 	set_input_region = proc(obj: ^wl.Object, region: ^wl.Object) {
 		// The region is copied now; nil means the whole surface (the default).
 		s := surface_from(obj)
-		clear(&s.p_input)
-		s.p_input_set = region != nil
+		clear(&s.pending.input)
+		s.pending.input_set = region != nil
 		if region != nil {
-			append(&s.p_input, ..(^Region)(region.data).ops[:])
+			append(&s.pending.input, ..(^Region)(region.data).ops[:])
 		}
-		s.p_input_new = true
+		s.pending.input_new = true
 	},
 	set_buffer_transform = proc(obj: ^wl.Object, transform: i32) {},
 	set_buffer_scale = proc(obj: ^wl.Object, scale: i32) {
@@ -213,7 +227,7 @@ surface_requests := wl.Wl_Surface_Requests {
 			wl.post_error(obj, u32(wl.Wl_Surface_Error.invalid_scale), "invalid buffer scale %d", scale)
 			return
 		}
-		surface_from(obj).p_scale = int(scale)
+		surface_from(obj).pending.scale = int(scale)
 	},
 	offset = proc(obj: ^wl.Object, x: i32, y: i32) {
 		s := surface_from(obj)
@@ -225,53 +239,137 @@ surface_requests := wl.Wl_Surface_Requests {
 	},
 }
 
+surface_state_destroy :: proc(st: ^Surface_State) {
+	delete(st.frames)
+	delete(st.input)
+}
+
+// Move the changes in src to dst.
+surface_state_merge :: proc(dst, src: ^Surface_State) {
+	if src.attached {
+		dst.attached = true
+		src.attached = false
+	}
+	append(&dst.frames, ..src.frames[:])
+	clear(&src.frames)
+	if src.scale > 0 {
+		dst.scale = src.scale
+		src.scale = 0
+	}
+	if src.vp_changed {
+		dst.vp_src = src.vp_src
+		dst.vp_dst_w = src.vp_dst_w
+		dst.vp_dst_h = src.vp_dst_h
+		dst.vp_changed = true
+		src.vp_changed = false
+	}
+	if src.input_new {
+		clear(&dst.input)
+		append(&dst.input, ..src.input[:])
+		dst.input_set = src.input_set
+		dst.input_new = true
+		src.input_new = false
+	}
+}
+
 surface_commit :: proc(s: ^Surface) {
-	if s.p_attached {
+	srv.last_commit_ns = now_ns()
+	if subsurface_synced(s) {
+		surface_commit_to_cache(s)
+		return
+	}
+	surface_apply_cache(s) // left over when the parent went away
+	if s.pending.attached {
 		if s.p_buffer == nil {
-			if s.has_content {
-				note_activity(s)
-			}
-			s.has_content = false
-			render.image_destroy(&s.texture)
+			surface_remove_content(s)
 		} else if diff, ok := buffer_copy_to_image(s.p_buffer, &s.texture); ok {
-			if !s.has_content {
-				diff.reset = true
-			}
-			s.has_content = true
-			classify_change(s, diff)
+			surface_content_changed(s, diff)
 			// We keep our own copy, so the client can reuse the buffer right away.
 			wl.wl_buffer_send_release(s.p_buffer.obj)
 		} else {
 			return // protocol error was posted
 		}
-		s.p_attached = false
 		s.p_buffer = nil
 	}
-	if s.p_scale > 0 {
-		if s.p_scale != s.scale {
-			note_activity(s)
+	surface_apply_state(s, &s.pending)
+}
+
+// Commit of a synchronized subsurface: nothing changes on screen until its
+// parent's state is applied (subsurfaces_parent_applied).
+surface_commit_to_cache :: proc(s: ^Surface) {
+	if s.pending.attached {
+		s.cached_empty = s.p_buffer == nil
+		if s.p_buffer != nil {
+			if _, ok := buffer_copy_to_image(s.p_buffer, &s.cached_image); !ok {
+				return // protocol error was posted
+			}
+			wl.wl_buffer_send_release(s.p_buffer.obj)
+			s.p_buffer = nil
 		}
-		s.scale = s.p_scale
-		s.p_scale = 0
 	}
-	if s.p_vp_changed {
-		s.vp_src = s.p_vp_src
-		s.vp_dst_w = s.p_vp_dst_w
-		s.vp_dst_h = s.p_vp_dst_h
-		s.p_vp_changed = false
+	surface_state_merge(&s.cached, &s.pending)
+	s.has_cache = true
+}
+
+surface_apply_cache :: proc(s: ^Surface) {
+	if !s.has_cache {
+		return
+	}
+	s.has_cache = false
+	if s.cached.attached {
+		if s.cached_empty {
+			surface_remove_content(s)
+		} else {
+			surface_content_changed(s, copy_image(&s.cached_image, &s.texture))
+		}
+	}
+	surface_apply_state(s, &s.cached)
+}
+
+surface_remove_content :: proc(s: ^Surface) {
+	if s.has_content {
 		note_activity(s)
 	}
-	if s.p_input_new {
-		clear(&s.input)
-		append(&s.input, ..s.p_input[:])
-		s.input_set = s.p_input_set
-		s.p_input_new = false
+	s.has_content = false
+	render.image_destroy(&s.texture)
+}
+
+surface_content_changed :: proc(s: ^Surface, diff: Content_Diff) {
+	diff := diff
+	if !s.has_content {
+		diff.reset = true
 	}
-	subsurfaces_parent_committed(s)
-	append(&s.frames, ..s.p_frames[:])
-	clear(&s.p_frames)
+	s.has_content = true
+	classify_change(s, diff)
+}
+
+// Make st current. The content is already in place.
+surface_apply_state :: proc(s: ^Surface, st: ^Surface_State) {
+	st.attached = false
+	if st.scale > 0 {
+		if st.scale != s.scale {
+			note_activity(s)
+		}
+		s.scale = st.scale
+		st.scale = 0
+	}
+	if st.vp_changed {
+		s.vp_src = st.vp_src
+		s.vp_dst_w = st.vp_dst_w
+		s.vp_dst_h = st.vp_dst_h
+		st.vp_changed = false
+		note_activity(s)
+	}
+	if st.input_new {
+		clear(&s.input)
+		append(&s.input, ..st.input[:])
+		s.input_set = st.input_set
+		st.input_new = false
+	}
+	append(&s.frames, ..st.frames[:])
+	clear(&st.frames)
 	s.commit_count += 1
-	srv.last_commit_ns = now_ns()
+	subsurfaces_parent_applied(s)
 
 	switch s.role {
 	case .Xdg:
@@ -500,6 +598,21 @@ buffer_copy_to_image :: proc(b: ^Buffer, img: ^render.Image) -> (Content_Diff, b
 		return copy_pixels(raw_data(dmabuf_scratch), &view, img), true
 	}
 	return {}, false
+}
+
+// Copy an image and report which pixels changed.
+copy_image :: proc(src: ^render.Image, dst: ^render.Image) -> Content_Diff {
+	view := Buffer {
+		width  = src.width,
+		height = src.height,
+		stride = src.width * 4,
+		format = src.alpha ? DRM_FORMAT_ARGB8888 : u32(wl.Wl_Shm_Format.xrgb8888),
+	}
+	diff := copy_pixels(([^]u8)(raw_data(src.pixels)), &view, dst)
+	if src.width == 1 && src.height == 1 && !render.rect_empty(diff.changed) {
+		diff.reset = true // a single-pixel buffer can fill a large area: not a blinking caret
+	}
+	return diff
 }
 
 // Copy a 32-bit RGB buffer into a premultiplied ARGB image and report which

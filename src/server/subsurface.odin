@@ -13,7 +13,8 @@ Subsurface :: struct {
 	x, y:    int,
 	p_x:     int,
 	p_y:     int,
-	p_pos:   bool, // position change pending until the parent commits
+	p_pos:   bool, // position change pending until the parent's state is applied
+	sync:    bool, // set_sync (the default), see subsurface_synced
 }
 
 // ---------------------------------------------------------------------------
@@ -41,16 +42,15 @@ subcompositor_requests := wl.Wl_Subcompositor_Requests {
 		sub.obj = id
 		sub.surface = s
 		sub.parent = p
+		sub.sync = true
 		s.role = .Subsurface
 		s.sub = sub
 		id.data = sub
 		id.handlers = &subsurface_requests
 		id.on_destroy = subsurface_destroyed
-		// New subsurfaces go directly above the parent's stack.
-		surface_ensure_stack(p)
-		append(&p.stack, s)
-		outputs_sweep() // the parent may be on outputs already
-		damage_all()
+		// New subsurfaces go on top of the parent's stack, with its next commit.
+		surface_ensure_pending_stack(p)
+		append(&p.p_stack, s)
 	},
 }
 
@@ -63,18 +63,37 @@ surface_is_ancestor :: proc(a, s: ^Surface) -> bool {
 	return false
 }
 
+// Whether commits of a surface wait for its parent: it is in synchronized mode,
+// or an ancestor is.
+subsurface_synced :: proc(s: ^Surface) -> bool {
+	for x := s; x.sub != nil && x.sub.parent != nil; x = x.sub.parent {
+		if x.sub.sync {
+			return true
+		}
+	}
+	return false
+}
+
 // A surface's stack holds itself and its subsurfaces, bottom to top.
-surface_ensure_stack :: proc(s: ^Surface) {
+surface_ensure_pending_stack :: proc(s: ^Surface) {
+	if len(s.p_stack) > 0 {
+		return
+	}
 	if len(s.stack) == 0 {
-		append(&s.stack, s)
+		append(&s.p_stack, s)
+	} else {
+		append(&s.p_stack, ..s.stack[:])
 	}
 }
 
+// Remove a subsurface at once (current and pending).
 stack_remove :: proc(p: ^Surface, s: ^Surface) {
-	for x, i in p.stack {
-		if x == s {
-			ordered_remove(&p.stack, i)
-			return
+	for stack in ([]^[dynamic]^Surface{&p.stack, &p.p_stack}) {
+		for x, i in stack {
+			if x == s {
+				ordered_remove(stack, i)
+				break
+			}
 		}
 	}
 }
@@ -86,6 +105,7 @@ subsurface_destroyed :: proc(obj: ^wl.Object) {
 	}
 	if sub.surface != nil {
 		sub.surface.sub = nil
+		surface_apply_cache(sub.surface) // not shown any more, but its frame callbacks must not get lost
 	}
 	free(sub)
 	damage_all()
@@ -98,12 +118,15 @@ surface_tree_destroyed :: proc(s: ^Surface) {
 		s.sub.surface = nil
 		s.sub.parent = nil
 	}
-	for c in s.stack {
-		if c != s && c.sub != nil {
-			c.sub.parent = nil
+	for stack in ([][]^Surface{s.stack[:], s.p_stack[:]}) {
+		for c in stack {
+			if c != s && c.sub != nil {
+				c.sub.parent = nil
+			}
 		}
 	}
 	delete(s.stack)
+	delete(s.p_stack)
 }
 
 subsurface_requests := wl.Wl_Subsurface_Requests {
@@ -120,10 +143,16 @@ subsurface_requests := wl.Wl_Subsurface_Requests {
 	place_below = proc(obj: ^wl.Object, sibling: ^wl.Object) {
 		subsurface_restack(obj, sibling, false)
 	},
-	// Synchronized commits are applied immediately (simplification); positions
-	// still wait for the parent's commit as the protocol requires.
-	set_sync = proc(obj: ^wl.Object) {},
-	set_desync = proc(obj: ^wl.Object) {},
+	set_sync = proc(obj: ^wl.Object) {
+		(^Subsurface)(obj.data).sync = true
+	},
+	set_desync = proc(obj: ^wl.Object) {
+		sub := (^Subsurface)(obj.data)
+		sub.sync = false
+		if sub.surface != nil {
+			subsurface_desynced(sub.surface)
+		}
+	},
 }
 
 subsurface_restack :: proc(obj: ^wl.Object, sibling_obj: ^wl.Object, above: bool) {
@@ -133,25 +162,57 @@ subsurface_restack :: proc(obj: ^wl.Object, sibling_obj: ^wl.Object, above: bool
 		return
 	}
 	sibling := surface_from(sibling_obj)
-	stack_remove(p, sub.surface)
-	for x, i in p.stack {
+	surface_ensure_pending_stack(p)
+	for x, i in p.p_stack {
+		if x == sub.surface {
+			ordered_remove(&p.p_stack, i)
+			break
+		}
+	}
+	for x, i in p.p_stack {
 		if x == sibling {
-			inject_at(&p.stack, above ? i + 1 : i, sub.surface)
-			damage_all()
+			inject_at(&p.p_stack, above ? i + 1 : i, sub.surface)
 			return
 		}
 	}
-	append(&p.stack, sub.surface)
+	append(&p.p_stack, sub.surface)
 	wl.post_error(obj, u32(wl.Wl_Subsurface_Error.bad_surface), "sibling is not a sibling or the parent")
 }
 
-// Apply children's pending positions when the parent commits.
-subsurfaces_parent_committed :: proc(p: ^Surface) {
+// The parent's state was applied: apply what its subsurfaces have waiting for it
+// (stacking, positions, cached commits).
+subsurfaces_parent_applied :: proc(p: ^Surface) {
+	restacked := len(p.p_stack) > 0
+	if restacked {
+		p.stack, p.p_stack = p.p_stack, p.stack
+		clear(&p.p_stack)
+	}
 	for c in p.stack {
-		if c != p && c.sub != nil && c.sub.p_pos {
+		if c == p || c.sub == nil {
+			continue
+		}
+		if c.sub.p_pos {
 			c.sub.x = c.sub.p_x
 			c.sub.y = c.sub.p_y
 			c.sub.p_pos = false
+		}
+		surface_apply_cache(c)
+	}
+	if restacked {
+		outputs_sweep() // new subsurfaces: the parent may be on outputs already
+	}
+}
+
+// set_desync: commits that waited for the parent apply now, unless an ancestor
+// is still synchronized. The same goes for desynchronized children.
+subsurface_desynced :: proc(s: ^Surface) {
+	if subsurface_synced(s) {
+		return
+	}
+	surface_apply_cache(s)
+	for c in s.stack {
+		if c != s {
+			subsurface_desynced(c)
 		}
 	}
 }
@@ -278,10 +339,10 @@ viewporter_requests := wl.Wp_Viewporter_Requests {
 		id.on_destroy = proc(obj: ^wl.Object) {
 			if s := (^Surface)(obj.data); s != nil {
 				s.viewport = nil
-				s.p_vp_src = {}
-				s.p_vp_dst_w = 0
-				s.p_vp_dst_h = 0
-				s.p_vp_changed = true
+				s.pending.vp_src = {}
+				s.pending.vp_dst_w = 0
+				s.pending.vp_dst_h = 0
+				s.pending.vp_changed = true
 			}
 		}
 	},
@@ -297,26 +358,26 @@ viewport_requests := wl.Wp_Viewport_Requests {
 		s := (^Surface)(obj.data)
 		if s == nil { return }
 		if i32(width) == -256 { // -1.0: unset
-			s.p_vp_src = {}
+			s.pending.vp_src = {}
 		} else {
-			s.p_vp_src = {wl.fixed_to_f64(x), wl.fixed_to_f64(y), wl.fixed_to_f64(width), wl.fixed_to_f64(height)}
+			s.pending.vp_src = {wl.fixed_to_f64(x), wl.fixed_to_f64(y), wl.fixed_to_f64(width), wl.fixed_to_f64(height)}
 		}
-		s.p_vp_changed = true
+		s.pending.vp_changed = true
 	},
 	set_destination = proc(obj: ^wl.Object, width, height: i32) {
 		s := (^Surface)(obj.data)
 		if s == nil { return }
 		if width == -1 {
-			s.p_vp_dst_w = 0
-			s.p_vp_dst_h = 0
+			s.pending.vp_dst_w = 0
+			s.pending.vp_dst_h = 0
 		} else if width <= 0 || height <= 0 {
 			wl.post_error(obj, u32(wl.Wp_Viewport_Error.bad_value), "invalid destination size")
 			return
 		} else {
-			s.p_vp_dst_w = int(width)
-			s.p_vp_dst_h = int(height)
+			s.pending.vp_dst_w = int(width)
+			s.pending.vp_dst_h = int(height)
 		}
-		s.p_vp_changed = true
+		s.pending.vp_changed = true
 	},
 }
 
