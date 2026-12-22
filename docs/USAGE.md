@@ -483,6 +483,13 @@ autode ctl mouse_drag x1=120 y1=86 x2=900 y2=500 steps=20 duration_ms=800
 autode ctl get_state      # "last_drop": {"result": "finished", "mime": "text/plain", "action": "copy", ...}
 ```
 
+Hold Shift to move or Ctrl to copy, and press Escape to cancel, as on any desktop:
+
+```sh
+autode ctl mouse_drag x1=120 y1=86 x2=900 y2=500 steps=20 duration_ms=800 drop_modifiers=shift
+autode ctl key combo=esc  # between mouse_down and mouse_up: "last_drop": {"result": "cancelled", ...}
+```
+
 `get_state.drag` shows a running drag (between `mouse_down` and `mouse_up`): which window is
 under the pointer and whether it accepted. To drop something that does not come from an app on
 the desktop, such as files from a file manager, use `drop`:

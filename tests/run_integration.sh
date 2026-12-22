@@ -252,6 +252,56 @@ ctl mouse_drag x1=540 y1=80 x2=950 y2=450 >/dev/null
 wait_output "$DSRC" drag_cancelled || fail "a drop on the desktop must cancel the source"
 state_is "d['last_drop']['result'] == 'cancelled' and d['last_drop']['target_window_id'] == 0" || fail "last_drop after a cancelled drag"
 
+echo "test: drag modifiers (shift moves, ctrl copies) and escape"
+out_count() { ctl app_output pid="$1" stream=stdout | { grep -o -- "$2" || true; } | wc -l; }
+drag_to_target() {
+	ctl mouse_down x=540 y=80 >/dev/null
+	wait_for '"drag":{'
+	ctl mouse_move x=780 y=100 >/dev/null
+	for _ in $(seq 50); do state_is "d['drag'] and d['drag']['action'] == '$1'" && break; sleep 0.1; done
+	state_is "d['drag']['action'] == '$1'" || fail "drag action is not $1"
+}
+drag_to_target copy
+ctl key_down key=shift >/dev/null
+state_is "d['drag']['action'] == 'move'" || fail "shift must change the action to move"
+wait_output "$DDST" 'drop_offer_action 2' || fail "target got no move action"
+wait_output "$DSRC" 'drag_action 2' || fail "source got no move action"
+ctl key_down key=ctrl >/dev/null
+state_is "d['drag']['action'] == 'copy'" || fail "ctrl+shift must leave the target's preference"
+ctl key_up key=ctrl >/dev/null
+ctl mouse_up >/dev/null
+ctl key_up key=shift >/dev/null
+state_is "d['last_drop']['action'] == 'move' and d['last_drop']['result'] in ('dropped', 'finished')" || fail "last_drop of a shift drop"
+
+CANCELLED=$(out_count "$DSRC" drag_cancelled); LEFT=$(out_count "$DDST" drop_leave); DATA=$(out_count "$DDST" drop_data)
+drag_to_target copy
+ctl key combo=esc >/dev/null
+state_is "d['drag'] is None and d['last_drop']['result'] == 'cancelled'" || fail "escape must cancel the drag"
+ctl mouse_move x=785 y=105 | grep -q '"window_id":0' || fail "no window gets the pointer while the button is still down"
+ctl mouse_up | grep -q "\"window_id\":$DWIN" || fail "the pointer enters the window after the release"
+ctl wait_for_idle quiet_ms=200 >/dev/null
+[[ $(out_count "$DSRC" drag_cancelled) == $((CANCELLED + 1)) ]] || fail "escape must cancel the source once"
+[[ $(out_count "$DDST" drop_leave) == $((LEFT + 1)) && $(out_count "$DDST" drop_data) == "$DATA" ]] || fail "escape must leave the target without a drop"
+[[ $(out_count "$DSRC" 'key 1 ') == 0 && $(out_count "$DDST" 'key 1 ') == 0 ]] || fail "escape during a drag must reach no client"
+[[ $(out_count "$DDST" 'button 272') == 0 ]] || fail "the target must not get the release"
+ctl mouse_click x=780 y=100 >/dev/null
+wait_output "$DDST" 'button 272 pressed' || fail "clicks work again after a cancelled drag"
+ctl key combo=esc >/dev/null
+wait_output "$DDST" 'key 1 pressed' || fail "escape reaches the app without a drag"
+
+DMOV=$(launch_pid "{\"command\":[\"$CLIENT\",\"--drop\",\"move\",\"--title\",\"DropMove\",\"--size\",\"160x120\"]}")
+ctl wait_for_window title=DropMove >/dev/null || fail "move target window"
+MWIN=$(win_id DropMove)
+ctl move window_id=$MWIN x=700 y=220 >/dev/null   # content 704,243 160x120
+ctl wait_for_idle quiet_ms=200 >/dev/null
+ctl mouse_drag x1=540 y1=80 x2=780 y2=300 >/dev/null
+state_is "d['last_drop']['action'] == 'move'" || fail "the target prefers move"
+ctl mouse_drag x1=540 y1=80 x2=780 y2=300 drop_modifiers=ctrl >/dev/null
+state_is "d['last_drop']['action'] == 'copy' and not d['keyboard']['modifiers']" || fail "mouse_drag drop_modifiers=ctrl must copy"
+OUT=$(ctl mouse_drag x1=540 y1=80 x2=780 y2=300 drop_modifiers=a 2>&1) && fail "drop_modifiers=a must fail"
+grep -q 'must be modifier keys' <<< "$OUT" || fail "drop_modifiers error: $OUT"
+ctl close window_id=$MWIN >/dev/null
+
 echo "test: drop (automation drag-and-drop)"
 ctl drop x=780 y=100 text='automated drop' | python3 -I -c "
 import json, sys

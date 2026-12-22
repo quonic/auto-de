@@ -116,7 +116,7 @@ or `1`, `2`, `3`.
 | `mouse_move` | `x`,`y` or `target` | `{x, y, window_id}`: the pointer position and the window under it (0 = desktop) |
 | `mouse_click` | `x`,`y` or `target`?, `button?`, `count?` (1 to 3; 2 double-clicks) | `{x, y, window_id}` |
 | `mouse_down`, `mouse_up` | `x`,`y` or `target`?, `button?` | `{x, y, window_id}` |
-| `mouse_drag` | `x1`, `y1`, `x2`, `y2`, `button?`, `steps?` (default 10), `duration_ms?` (default 300) | `{x, y, window_id}` after the release. The drag is paced, so apps can start a move, a selection or a [drag-and-drop](#drag-and-drop) |
+| `mouse_drag` | `x1`, `y1`, `x2`, `y2`, `button?`, `steps?` (default 10), `duration_ms?` (default 300), `drop_modifiers?` (modifier keys, for example `shift`: pressed at the end of the path, released after the button) | `{x, y, window_id}` after the release. The drag is paced, so apps can start a move, a selection or a [drag-and-drop](#drag-and-drop) |
 | `scroll` | `x`,`y` or `target`?, `dx?`, `dy?` (whole wheel steps; `dy > 0` scrolls down, `dx > 0` right) | `{x, y, window_id}` |
 
 ## Keyboard
@@ -190,6 +190,15 @@ pointer events. Releasing the button drops if that window accepted a mime type a
 otherwise the drag is cancelled. The drag icon is drawn at the pointer, above everything, so
 it is in screenshots.
 
+Keys during a drag:
+
+- **Shift** asks for `move` and **Ctrl** for `copy`. The action changes at once, also while the
+  pointer stands still, if the source offers it and the target supports it; otherwise the
+  target's preference stays. Both keys together change nothing. Use `key_down` / `key_up`
+  between `mouse_down` and `mouse_up`, or `mouse_drag` with `drop_modifiers`.
+- **Escape** (`key combo=esc`) cancels the drag: the target gets a leave, the source gets
+  `cancelled`, and no app sees the key. Until the button is released, no app gets the pointer.
+
 `get_state.drag` describes the running drag, `null` when there is none:
 
 ```jsonc
@@ -209,7 +218,7 @@ it is in screenshots.
  "mime": "text/plain", "action": "copy",
  "result": "finished"}               // "finished": the target took the data and said so,
                                      // "dropped": dropped, the target has not finished (yet),
-                                     // "cancelled": nobody accepted it, or the source went away
+                                     // "cancelled": nobody accepted it, Escape, or the source went away
 ```
 
 | Method | Parameters | Reply |

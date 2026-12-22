@@ -66,6 +66,8 @@ state = text(tool("get_state"))
 assert any(e["id"] == "taskbar.start" for e in state["elements"])
 err = rpc("tools/call", {"name": "click", "arguments": {"target": "nope"}})
 assert err["isError"] and "unknown target" in err["content"][0]["text"]
+err = rpc("tools/call", {"name": "drag", "arguments": {"x1": 1, "y1": 1, "x2": 2, "y2": 2, "drop_modifiers": "a"}})
+assert err["isError"] and "must be modifier keys" in err["content"][0]["text"], err
 err = rpc("tools/call", {"name": "launch_app", "arguments": {"command": "true", "x11": True}})
 assert err["isError"] and "Xwayland" in err["content"][0]["text"], err
 print("ok: get_state + error reporting")

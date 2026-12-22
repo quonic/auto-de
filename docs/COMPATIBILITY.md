@@ -158,8 +158,10 @@ Found and fixed during these checks (all of them also with one output):
   two X apps stays inside Xwayland (not tested). Qt does not call `wl_data_offer.finish` when
   the app ignores the drop event (KWrite opening a dropped file), so `drop` replies
   `"finished": false` after its timeout although the file opened. A Qt window behind a modal
-  dialog refuses drops. No keyboard modifiers change the action (Shift for move), and Escape
-  does not cancel a drag.
+  dialog refuses drops. Shift (move) and Ctrl (copy) change the action, and Escape cancels
+  the drag. Wayland has no `link` action, so Ctrl+Shift does nothing. After a move, the
+  source app deletes its text itself: KWrite and a GTK 3 entry kept theirs after a move to
+  another app's window, although they were told `move` and `dnd_finished`.
 - No touch, no tablets.
 - **Multiple outputs.** A session can have several outputs (`--output`), each with its own
   scale (1 to 4, integer or fractional). A window has one scale at a time: that of its main
