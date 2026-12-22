@@ -331,6 +331,21 @@ wait_output "$EPID" '"GSK_RENDERER=gl\\n"' || fail "launched apps do not get GSK
 EPID=$(launch_pid '{"command":["sh","-c","env | grep ^GSK_RENDERER="],"env":{"GSK_RENDERER":"cairo"}}')
 wait_output "$EPID" '"GSK_RENDERER=cairo\\n"' || fail "launch env does not override GSK_RENDERER"
 
+echo "test: dmabuf feedback names another device to Vulkan clients"
+if compgen -G '/dev/dri/renderD*' >/dev/null; then
+	head -c 4096 /dev/zero > "$WORK/libvulkan_test.so"
+	EPID=$(launch_pid "{\"command\":[\"$CLIENT\",\"--feedback\",\"--title\",\"FbGL\",\"--size\",\"120x80\"]}")
+	wait_output "$EPID" 'main_device [1-9]' || fail "a client without a Vulkan driver must get the real device"
+	ctl wait_for_window title=FbGL >/dev/null || fail "FbGL window"
+	ctl close window_id=$(win_id FbGL) >/dev/null
+	EPID=$(launch_pid "{\"command\":[\"$CLIENT\",\"--feedback\",\"--map-file\",\"$WORK/libvulkan_test.so\",\"--title\",\"FbVk\",\"--size\",\"120x80\"]}")
+	wait_output "$EPID" 'main_device 0\\n' || fail "a client with a Vulkan driver must get another device"
+	ctl wait_for_window title=FbVk >/dev/null || fail "FbVk window"
+	ctl close window_id=$(win_id FbVk) >/dev/null
+else
+	echo "  skipped: no /dev/dri/renderD*"
+fi
+
 echo "test: wait_for_idle ignores blinking carets, not animations"
 ctl launch "{\"command\":[\"$CLIENT\",\"--blink\",\"150\",\"--title\",\"Blink\",\"--size\",\"120x80\"]}" >/dev/null
 ctl wait_for_window title=Blink >/dev/null || fail "blink window"

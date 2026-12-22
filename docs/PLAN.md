@@ -21,7 +21,7 @@ Repo today: only `README.md`.
 - **Backends in v1: headless** (CI) **+ nested** (runs as a window inside the user's desktop for live watching). No DRM/KMS.
 - **Video:** pipe raw frames to `ffmpeg` (runtime-optional, never linked). Without ffmpeg, write a `.y4m` file or a PNG sequence.
 - **Client support:** native Wayland over wl_shm **and** GPU clients over linux-dmabuf.
-  - **Zero-dependency dmabuf approach:** advertise only `DRM_FORMAT_MOD_LINEAR` (ARGB8888/XRGB8888/ABGR8888/XBGR8888) through linux-dmabuf v4 feedback, with main_device = `/dev/dri/renderD128` (its `dev_t` comes from `stat`).
+  - **Zero-dependency dmabuf approach:** advertise only `DRM_FORMAT_MOD_LINEAR` (ARGB8888/XRGB8888/ABGR8888/XBGR8888) through linux-dmabuf v4 feedback, with main_device = `/dev/dri/renderD128` (its `dev_t` comes from `stat`). Clients with a Mesa Vulkan driver loaded get device 0 instead, so that Mesa copies their frames to memory the CPU can map (`dmabuf_device_for`).
   - Composite by `mmap`ing the dmabuf fd and bracketing reads with `DMA_BUF_IOCTL_SYNC`, which also waits on implicit fences. No GBM/EGL.
   - Fallback for tiled-only drivers is out of scope: those clients can use `LIBGL_ALWAYS_SOFTWARE=1`, where Mesa's swrast renders through wl_shm.
 - **Out of scope for v1:** Xwayland (now milestone 9), DRM/KMS on real hardware, multi-output, HiDPI/fractional scale (now milestone 10), AT-SPI accessibility trees, IME/text-input.

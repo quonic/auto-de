@@ -59,7 +59,7 @@ APP_ENV := []string {
 	"_JAVA_AWT_WM_NONREPARENTING=1",
 	"XDG_CURRENT_DESKTOP=AutoDE",
 	"XDG_SESSION_TYPE=wayland",
-	// GTK 4 defaults to Vulkan, whose linear dmabufs the CPU cannot map on some drivers (amdgpu)
+	// GTK 4 defaults to Vulkan, which copies each frame once more for us (see dmabuf_device_for)
 	"GSK_RENDERER=gl",
 }
 

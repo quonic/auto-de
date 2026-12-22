@@ -306,3 +306,14 @@ nested_fit :: proc(t: ^testing.T) {
 	testing.expect_value(t, server.nested_fit_rect(320, 240, 1, 25, 24), render.Rect{0, 24, 1, 1})         // never empty
 }
 
+
+@(test)
+vulkan_driver_in_maps :: proc(t: ^testing.T) {
+	LINE :: "7f1a00000000-7f1a00100000 r-xp 00000000 fd:00 1234                       "
+	testing.expect(t, server.maps_have_vulkan_driver(LINE + "/usr/lib64/libc.so.6\n" + LINE + "/usr/lib64/libvulkan_radeon.so\n"))
+	testing.expect(t, server.maps_have_vulkan_driver(LINE + "/usr/lib/x86_64-linux-gnu/libvulkan_intel.so\n"))
+	// The loader alone, and Mesa's OpenGL driver.
+	testing.expect(t, !server.maps_have_vulkan_driver(LINE + "/usr/lib64/libvulkan.so.1.4.341\n"))
+	testing.expect(t, !server.maps_have_vulkan_driver(LINE + "/usr/lib64/libgallium-26.3.2.so\n"))
+	testing.expect(t, !server.maps_have_vulkan_driver(""))
+}

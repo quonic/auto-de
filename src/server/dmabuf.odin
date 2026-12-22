@@ -5,6 +5,7 @@ package server
 // DMA_BUF_IOCTL_SYNC around the read also waits for the GPU's implicit fences.
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sys/linux"
 import wl "autode:wl"
@@ -96,9 +97,32 @@ bind_dmabuf :: proc(client: ^Client, obj: ^wl.Object) {
 	}
 }
 
+// Not a DRM device: tells a client that the compositor is not on its GPU.
+OTHER_DEVICE :: u64(0)
+
+// The device for the feedback of one client. Mesa's Vulkan drivers put linear
+// buffers for a compositor on the same GPU in memory that the CPU may not read
+// (amdgpu: mmap fails with EPERM). For another device they still render on the GPU, then
+// copy each frame to system memory, which we can map. OpenGL needs the real
+// device: without it, Mesa renders in software.
+// The requests of both look the same, but the driver is loaded before it asks.
+dmabuf_device_for :: proc(client: ^Client) -> u64 {
+	maps, err := os.read_entire_file(fmt.tprintf("/proc/%d/maps", client.pid), context.temp_allocator)
+	if err == nil && maps_have_vulkan_driver(string(maps)) {
+		return OTHER_DEVICE
+	}
+	return dmabuf.device
+}
+
+// maps: the text of /proc/PID/maps. Mesa names its drivers libvulkan_<name>.so;
+// the Vulkan loader (libvulkan.so.1) is also in apps that do not use Vulkan.
+maps_have_vulkan_driver :: proc(maps: string) -> bool {
+	return strings.contains(maps, "/libvulkan_")
+}
+
 dmabuf_send_feedback :: proc(fb: ^wl.Object) {
 	fb.handlers = &dmabuf_feedback_requests
-	dev := dmabuf.device
+	dev := dmabuf_device_for(client_of(fb))
 	dev_bytes := ([^]u8)(&dev)[:size_of(u64)]
 	indices := make([]u16, len(DMABUF_FORMATS), context.temp_allocator)
 	for _, i in DMABUF_FORMATS {
@@ -210,6 +234,9 @@ dmabuf_import :: proc(p: ^Dmabuf_Params, id: ^wl.Object, params_obj: ^wl.Object,
 		return nil, "dmabuf smaller than the buffer"
 	}
 	ptr, merr := linux.mmap(0, uint(size), {.READ}, {.SHARED}, pl.fd, 0)
+	if merr == .EPERM {
+		return nil, "the CPU cannot read this GPU buffer (mmap: EPERM); run the app with OpenGL or software rendering"
+	}
 	if merr != .NONE {
 		return nil, fmt.tprintf("mmap failed: %v", merr)
 	}
