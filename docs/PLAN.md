@@ -59,7 +59,7 @@ build.sh                     # odin build wrappers: scanner → generate → aut
 protocols/                   # vendored XMLs (no runtime dependency on wayland-protocols)
   wayland.xml xdg-shell.xml xdg-decoration-unstable-v1.xml linux-dmabuf-v1.xml
   viewporter.xml cursor-shape-v1.xml single-pixel-buffer-v1.xml xwayland-shell-v1.xml
-  xdg-output-unstable-v1.xml
+  xdg-output-unstable-v1.xml primary-selection-unstable-v1.xml
 tools/scanner/               # Odin program: protocol XML → Odin (core:encoding/xml)
 assets/
   font/                      # public-domain bitmap font (X11 misc-fixed 6x13 + bold), BDF → .odin via tools/fontgen
@@ -94,7 +94,7 @@ tests/       unit (odin test) + integration (golden screenshots)
 - wl_shm pools are mmapped and remapped on resize. SIGBUS from a truncated pool is guarded the usual way: a SIGBUS handler maps zero pages.
 - xdg-shell: wm_base ping/pong, toplevel configure/ack, min/max size, maximize/minimize/fullscreen requests, popups with a simplified positioner (anchor/gravity plus flip/slide constraint adjustment inside the output), popup grabs.
 - xdg-decoration: prefer server-side, so we draw Win95-style frames. Apps with their own decorations (GTK) still get a taskbar entry, focus, and a thin focus frame.
-- wl_data_device: clipboard between apps and set/get through automation. Drag-and-drop between Wayland apps (version 3: actions, icons, finish) and `drop` from automation (`dnd.odin`).
+- wl_data_device and primary-selection: clipboard and primary selection between apps and set/get through automation. Drag-and-drop between Wayland apps (version 3: actions, icons, finish) and `drop` from automation (`dnd.odin`).
 - Output: one or more wl_outputs in one logical space, 60 Hz, added, removed and changed from the control API (Milestone 11). Scale 1 to 4, integer or fractional (Milestone 10), per output (11.6).
 
 **Input**
@@ -132,7 +132,7 @@ tests/       unit (odin test) + integration (golden screenshots)
   - `wait_for_window{title?/app_id? regex, timeout_ms}`.
   - `wait_for_idle{quiet_ms, timeout_ms}`: no commits or damage for quiet_ms.
   - `wait_for_change{region?, timeout_ms}`.
-- Clipboard: `clipboard_get`, `clipboard_set{text}`.
+- Clipboard: `clipboard_get{primary?}`, `clipboard_set{text, primary?}`.
 - Recording: `record_start{path, fps, region?}`, `record_stop`. ffmpeg pipe (`-f rawvideo -pix_fmt bgr0`), falling back to y4m/PNG sequence.
 - MCP: `initialize`, `tools/list`, `tools/call`. Screenshots are returned as `image` content (base64 PNG, scaled by default to ≤1280 px wide, with the scale factor reported so coordinates can be mapped back). `get_state` is returned as text JSON.
 
@@ -351,9 +351,9 @@ Notes on what was built (`src/server/xwm_window.odin`):
 - `tests/x11_client` got `--drag-move` (sends `_NET_WM_MOVERESIZE` on a left press) to test
   client-requested moves.
 
-#### 9.7 Clipboard bridge (CLIPBOARD only)
+#### 9.7 Clipboard bridge
 
-PRIMARY is not bridged, because there is no primary-selection protocol on the Wayland side.
+PRIMARY was added later, together with the primary-selection protocol on the Wayland side.
 
 - [x] X owner to Wayland: XFixes selection events → an X11 `Data_Source` with the mapped mime
       types → ConvertSelection on `receive` → async write to the fd.
@@ -414,7 +414,7 @@ Notes (as built, `src/server/xwm_selection.odin`):
 - Xwayland needs `xkbcomp` at run time to compile the keymap.
 - The first X app starts a few hundred milliseconds later, because Xwayland starts lazily.
 - No glamor: X OpenGL apps render in software.
-- No PRIMARY selection, no drag-and-drop between X and Wayland.
+- No drag-and-drop between X and Wayland.
 
 ### Done when
 

@@ -1,9 +1,10 @@
 package server
 
-// CLIPBOARD bridge between X11 (Xwayland) and the Wayland selection. PRIMARY is
-// not bridged: the Wayland side has no primary selection.
+// Bridge between the X11 (Xwayland) selections CLIPBOARD and PRIMARY and the
+// Wayland clipboard and primary selection. Each pair is independent; "the
+// selection" below is one of them.
 //
-// X owner -> Wayland: XFixes tells us when another X client takes CLIPBOARD. We
+// X owner -> Wayland: XFixes tells us when another X client takes the selection. We
 // convert TARGETS into a property of a hidden window, map the targets to mime
 // types and make an .X11 Data_Source the Wayland selection. A receive on that
 // source (a Wayland paste or clipboard_get) converts the target into one of
@@ -11,7 +12,7 @@ package server
 // writes the bytes to the fd with pipe_write_async.
 //
 // Wayland owner -> X: when the Wayland selection changes to a non-X11 source,
-// the hidden window takes CLIPBOARD. A SelectionRequest reads the data from the
+// the hidden window takes it in X. A SelectionRequest reads the data from the
 // source through a non-blocking pipe (automation text directly), then sets the
 // requestor's property (INCR above one request) and sends SelectionNotify.
 //
@@ -66,6 +67,7 @@ Xsel_In_State :: enum {
 Xsel_Incoming :: struct {
 	id:         u64,
 	kind:       Xsel_In_Kind,
+	sel:        Selection_Kind,
 	state:      Xsel_In_State,
 	owner:      x11.Window, // Targets: the owner it was asked for
 	target:     x11.Atom,
@@ -90,6 +92,7 @@ Xsel_Outgoing :: struct {
 	id:        u64,
 	state:     Xsel_Out_State,
 	requestor: x11.Window,
+	sel:       Selection_Kind,
 	selection: x11.Atom,
 	target:    x11.Atom,
 	property:  x11.Atom,
@@ -104,14 +107,19 @@ Xsel_Outgoing :: struct {
 	done:      bool,     // off the loop; freed in xsel_sweep
 }
 
+// Ownership of one X selection.
+Xsel_Owner :: struct {
+	owned:      bool,          // our window owns it
+	owner_time: x11.Timestamp, // when it got it (for TIMESTAMP)
+	x_owner:    x11.Window,    // latest owner XFixes told us about
+	targets_id: u64,           // the TARGETS fetch that may become the source
+}
+
 Xsel :: struct {
 	active:     bool, // atoms interned, window created
 	window:     x11.Window,
 	atoms:      [Xsel_Atom]x11.Atom,
-	owned:      bool,          // our window owns CLIPBOARD
-	owner_time: x11.Timestamp, // when it got it (for TIMESTAMP)
-	x_owner:    x11.Window,    // latest CLIPBOARD owner XFixes told us about
-	targets_id: u64,           // the TARGETS fetch that may become the source
+	owners:     [Selection_Kind]Xsel_Owner,
 	prop_busy:  [XSEL_PROPS]bool,
 	next_prop:  int,
 	incoming:   [dynamic]^Xsel_Incoming,
@@ -124,6 +132,20 @@ Xsel :: struct {
 xsel: Xsel
 xsel_last_id: u64 // never reset: replies of an old connection never match
 
+xsel_atom :: proc(sel: Selection_Kind) -> x11.Atom {
+	return sel == .Primary ? x11.ATOM_PRIMARY : xwm.atoms[.CLIPBOARD]
+}
+
+// The selection an X atom names; ok = false for one we do not bridge.
+xsel_from_atom :: proc(a: x11.Atom) -> (sel: Selection_Kind, ok: bool) {
+	for s in Selection_Kind {
+		if xsel_atom(s) == a {
+			return s, true
+		}
+	}
+	return
+}
+
 // From xwm_setup_root: intern our atoms, then create the hidden window.
 xsel_init :: proc(conn: ^x11.Connection) {
 	xsel_stop()
@@ -131,7 +153,7 @@ xsel_init :: proc(conn: ^x11.Connection) {
 	xsel = {}
 	xsel.outgoing = finished
 	if !conn.xfixes.present {
-		log("xwm: no XFixes extension; the clipboard is not shared with X")
+		log("xwm: no XFixes extension; the selections are not shared with X")
 		return
 	}
 	names: [len(Xsel_Atom)]string
@@ -149,8 +171,10 @@ xsel_init :: proc(conn: ^x11.Connection) {
 		xsel.window = x11.generate_id(conn)
 		x11.create_window(conn, xsel.window, xwm.root, -100, -100, 1, 1, class = x11.WINDOW_CLASS_INPUT_ONLY,
 			values = x11.value_list({x11.CW_OVERRIDE_REDIRECT, 1}, {x11.CW_EVENT_MASK, x11.EVENT_MASK_PROPERTY_CHANGE}))
-		x11.xfixes_select_selection_input(conn, xsel.window, xwm.atoms[.CLIPBOARD],
-			x11.XFIXES_SET_SELECTION_OWNER_MASK | x11.XFIXES_SELECTION_WINDOW_DESTROY_MASK | x11.XFIXES_SELECTION_CLIENT_CLOSE_MASK)
+		for sel in Selection_Kind {
+			x11.xfixes_select_selection_input(conn, xsel.window, xsel_atom(sel),
+				x11.XFIXES_SET_SELECTION_OWNER_MASK | x11.XFIXES_SELECTION_WINDOW_DESTROY_MASK | x11.XFIXES_SELECTION_CLIENT_CLOSE_MASK)
+		}
 		tfd, terr := linux.timerfd_create(.MONOTONIC, {.CLOEXEC, .NONBLOCK})
 		if terr == .NONE {
 			xsel.timer = Watch{fd = tfd, callback = on_xsel_timer}
@@ -160,12 +184,14 @@ xsel_init :: proc(conn: ^x11.Connection) {
 			}
 		}
 		xsel.active = true
-		// A Wayland or automation selection made before Xwayland started.
-		xwm_selection_changed()
+		// Wayland or automation selections made before Xwayland started.
+		for sel in Selection_Kind {
+			xwm_selection_changed(sel)
+		}
 	})
 }
 
-// From xwm_stop: cancel every transfer and drop the .X11 source.
+// From xwm_stop: cancel every transfer and drop the .X11 sources.
 xsel_stop :: proc() {
 	was_active := xsel.active
 	xsel.active = false
@@ -186,32 +212,33 @@ xsel_stop :: proc() {
 		xsel.has_timer = false
 		xsel.timer_on = false
 	}
-	xsel.owned = false
-	if was_active {
-		if src := selection.source; src != nil && src.kind == .X11 {
-			set_selection(nil)
+	for sel in Selection_Kind {
+		xsel.owners[sel].owned = false
+		if src := selections[sel].source; was_active && src != nil && src.kind == .X11 {
+			set_selection(sel, nil)
 		}
 	}
 }
 
 // From set_selection and when a Wayland source goes away: mirror the Wayland
 // selection in X. An .X11 source stays with its X owner.
-xwm_selection_changed :: proc() {
+xwm_selection_changed :: proc(sel: Selection_Kind) {
 	if !xsel.active || xwm.conn == nil {
 		return
 	}
-	src := selection.source
+	own := &xsel.owners[sel]
+	src := selections[sel].source
 	switch {
 	case src != nil && src.kind == .X11:
-		xsel.owned = false
+		own.owned = false
 	case src == nil:
-		if xsel.owned {
-			x11.set_selection_owner(xwm.conn, x11.NONE, xwm.atoms[.CLIPBOARD])
-			xsel.owned = false
+		if own.owned {
+			x11.set_selection_owner(xwm.conn, x11.NONE, xsel_atom(sel))
+			own.owned = false
 		}
 	case:
-		x11.set_selection_owner(xwm.conn, xsel.window, xwm.atoms[.CLIPBOARD])
-		xsel.owned = true
+		x11.set_selection_owner(xwm.conn, xsel.window, xsel_atom(sel))
+		own.owned = true
 	}
 }
 
@@ -225,8 +252,8 @@ xsel_handle_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) -> bool {
 		if e.window != xsel.window {
 			return false
 		}
-		if e.selection == xwm.atoms[.CLIPBOARD] {
-			xsel_owner_changed(conn, e)
+		if sel, ok := xsel_from_atom(e.selection); ok {
+			xsel_owner_changed(conn, sel, e)
 		}
 		return true
 	case x11.Selection_Notify_Event:
@@ -246,8 +273,8 @@ xsel_handle_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) -> bool {
 			return false
 		}
 		// The new owner's XFixes notification replaces the Wayland selection.
-		if e.selection == xwm.atoms[.CLIPBOARD] {
-			xsel.owned = false
+		if sel, ok := xsel_from_atom(e.selection); ok {
+			xsel.owners[sel].owned = false
 		}
 		return true
 	case x11.Property_Notify_Event:
@@ -282,25 +309,26 @@ xsel_sweep :: proc() {
 // X owner -> Wayland
 // ---------------------------------------------------------------------------
 
-xsel_owner_changed :: proc(conn: ^x11.Connection, e: x11.XFixes_Selection_Notify_Event) {
-	xsel.x_owner = e.owner
+xsel_owner_changed :: proc(conn: ^x11.Connection, sel: Selection_Kind, e: x11.XFixes_Selection_Notify_Event) {
+	own := &xsel.owners[sel]
+	own.x_owner = e.owner
 	if e.owner == xsel.window {
-		xsel.owner_time = e.selection_timestamp
+		own.owner_time = e.selection_timestamp
 		return
 	}
 	if e.owner == x11.NONE {
 		// The X owner cleared it or went away. Ours never reaches here with a
 		// Wayland source: we only give up ownership when it is gone.
-		xsel.targets_id = 0
-		if src := selection.source; src != nil && src.kind == .X11 {
-			set_selection(nil)
+		own.targets_id = 0
+		if src := selections[sel].source; src != nil && src.kind == .X11 {
+			set_selection(sel, nil)
 		}
 		return
 	}
-	xsel.owned = false
-	inc := xsel_in_new(.Targets, xwm.atoms[.TARGETS])
+	own.owned = false
+	inc := xsel_in_new(.Targets, sel, xwm.atoms[.TARGETS])
 	inc.owner = e.owner
-	xsel.targets_id = inc.id
+	own.targets_id = inc.id
 	xsel_in_start(conn, inc)
 }
 
@@ -312,7 +340,7 @@ xsel_receive :: proc(src: ^Data_Source, mime: string, fd: linux.Fd) {
 	}
 	for m, i in src.mimes {
 		if m == mime && i < len(src.targets) {
-			inc := xsel_in_new(.Data, x11.Atom(src.targets[i]))
+			inc := xsel_in_new(.Data, src.sel, x11.Atom(src.targets[i]))
 			inc.fd = fd
 			inc.to_utf8 = mime != "STRING"
 			xsel_in_start(xwm.conn, inc)
@@ -322,10 +350,10 @@ xsel_receive :: proc(src: ^Data_Source, mime: string, fd: linux.Fd) {
 	linux.close(fd)
 }
 
-xsel_in_new :: proc(kind: Xsel_In_Kind, target: x11.Atom) -> ^Xsel_Incoming {
+xsel_in_new :: proc(kind: Xsel_In_Kind, sel: Selection_Kind, target: x11.Atom) -> ^Xsel_Incoming {
 	xsel_last_id += 1
 	inc := new(Xsel_Incoming)
-	inc^ = Xsel_Incoming{id = xsel_last_id, kind = kind, target = target, fd = -1, prop = -1}
+	inc^ = Xsel_Incoming{id = xsel_last_id, kind = kind, sel = sel, target = target, fd = -1, prop = -1}
 	xsel_touch_in(inc)
 	append(&xsel.incoming, inc)
 	xsel_timer_set(true)
@@ -349,7 +377,7 @@ xsel_in_start :: proc(conn: ^x11.Connection, inc: ^Xsel_Incoming) {
 		inc.prop = slot
 		inc.state = .Converting
 		xsel_touch_in(inc)
-		x11.convert_selection(conn, xsel.window, xwm.atoms[.CLIPBOARD], inc.target, xsel_prop_atom(slot))
+		x11.convert_selection(conn, xsel.window, xsel_atom(inc.sel), inc.target, xsel_prop_atom(slot))
 		return
 	}
 	inc.state = .Queued
@@ -369,14 +397,15 @@ xsel_touch_in :: proc(inc: ^Xsel_Incoming) {
 }
 
 xsel_on_selection_notify :: proc(conn: ^x11.Connection, e: x11.Selection_Notify_Event) {
-	if e.selection != xwm.atoms[.CLIPBOARD] {
+	sel, known := xsel_from_atom(e.selection)
+	if !known {
 		return
 	}
-	// A refusal (property None) names only the target: the owner answers in
-	// order, so it is the oldest conversion of that target.
+	// A refusal (property None) names only the selection and the target: the owner
+	// answers in order, so it is the oldest such conversion.
 	inc: ^Xsel_Incoming
 	for x in xsel.incoming {
-		if x.state != .Converting {
+		if x.state != .Converting || x.sel != sel {
 			continue
 		}
 		if e.property != x11.NONE ? xsel_prop_atom(x.prop) == e.property : x.target == e.target {
@@ -471,22 +500,28 @@ xsel_in_done :: proc(conn: ^x11.Connection, inc: ^Xsel_Incoming, ok: bool) {
 		}
 		inc.fd = -1
 	case .Targets:
-		current := inc.id == xsel.targets_id && xsel.x_owner == inc.owner
+		current := xsel_in_current(inc)
 		if current && ok && xsel_targets_names(conn, inc) {
 			return // continues in on_xsel_target_name
 		}
 		if current {
-			xsel.targets_id = 0
+			xsel.owners[inc.sel].targets_id = 0
 			if ok {
 				xsel_make_source(conn, inc)
 			} else {
 				// The new X owner gives no targets: nothing to paste.
-				set_selection(nil)
+				set_selection(inc.sel, nil)
 			}
 		}
 	}
 	xsel_in_remove(inc)
 	xsel_in_pump(conn)
+}
+
+// A TARGETS fetch still belongs to the latest owner of its selection.
+xsel_in_current :: proc(inc: ^Xsel_Incoming) -> bool {
+	own := &xsel.owners[inc.sel]
+	return inc.id == own.targets_id && own.x_owner == inc.owner
 }
 
 xsel_in_remove :: proc(inc: ^Xsel_Incoming) {
@@ -565,8 +600,8 @@ on_xsel_target_name :: proc(conn: ^x11.Connection, name: string, err: ^x11.Error
 	if inc.names_head < len(inc.names) {
 		return
 	}
-	if inc.id == xsel.targets_id && xsel.x_owner == inc.owner {
-		xsel.targets_id = 0
+	if xsel_in_current(inc) {
+		xsel.owners[inc.sel].targets_id = 0
 		xsel_make_source(conn, inc)
 	}
 	xsel_in_remove(inc)
@@ -587,6 +622,7 @@ xsel_make_source :: proc(conn: ^x11.Connection, inc: ^Xsel_Incoming) {
 	}
 	src := new(Data_Source)
 	src.kind = .X11
+	src.sel = inc.sel
 	add :: proc(src: ^Data_Source, mime: string, target: x11.Atom) {
 		for m in src.mimes {
 			if m == mime {
@@ -611,7 +647,7 @@ xsel_make_source :: proc(conn: ^x11.Connection, inc: ^Xsel_Incoming) {
 			add(src, name, a)
 		}
 	}
-	set_selection(src)
+	set_selection(inc.sel, src)
 }
 
 // ---------------------------------------------------------------------------
@@ -637,8 +673,9 @@ xsel_on_selection_request :: proc(conn: ^x11.Connection, e: x11.Selection_Reques
 	A := &xwm.atoms
 	// Obsolete requestors pass property None: use the target as the property.
 	property := e.property != x11.NONE ? e.property : e.target
-	src := selection.source
-	if e.selection != A[.CLIPBOARD] || !xsel.owned || src == nil || src.kind == .X11 || e.requestor == xsel.window {
+	sel, known := xsel_from_atom(e.selection)
+	src := selections[sel].source
+	if !known || !xsel.owners[sel].owned || src == nil || src.kind == .X11 || e.requestor == xsel.window {
 		xsel_notify(conn, e.requestor, e.selection, e.target, x11.NONE, e.time)
 		return
 	}
@@ -647,6 +684,7 @@ xsel_on_selection_request :: proc(conn: ^x11.Connection, e: x11.Selection_Reques
 	out^ = Xsel_Outgoing {
 		id        = xsel_last_id,
 		requestor = e.requestor,
+		sel       = sel,
 		selection = e.selection,
 		target    = e.target,
 		property  = property,
@@ -671,7 +709,7 @@ xsel_on_selection_request :: proc(conn: ^x11.Connection, e: x11.Selection_Reques
 		x11.intern_atoms(conn, names[:], on_xsel_targets_interned, rawptr(uintptr(out.id)))
 		return
 	case xsel.atoms[.TIMESTAMP]:
-		t := [1]u32{xsel.owner_time}
+		t := [1]u32{xsel.owners[sel].owner_time}
 		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, out.requestor, property, x11.ATOM_INTEGER, t[:])
 		xsel_out_reply(conn, out, true)
 		return
@@ -726,7 +764,7 @@ on_xsel_targets_interned :: proc(conn: ^x11.Connection, atoms: []x11.Atom, err: 
 	A := &xwm.atoms
 	list := make([dynamic]u32, context.temp_allocator)
 	append(&list, u32(A[.TARGETS]), u32(xsel.atoms[.TIMESTAMP]))
-	if src := selection.source; src != nil && src.kind != .X11 && xsel_text_mime(src) != "" {
+	if src := selections[out.sel].source; src != nil && src.kind != .X11 && xsel_text_mime(src) != "" {
 		append(&list, u32(A[.UTF8_STRING]), u32(x11.ATOM_STRING), u32(xsel.atoms[.TEXT]))
 	}
 	outer: for a in atoms {
@@ -925,14 +963,14 @@ on_xsel_timer :: proc(w: ^Watch, events: linux.EPoll_Event_Set) {
 		if inc.state == .Names {
 			// Use the names we got so far.
 			inc.names_head = len(inc.names)
-			if inc.id == xsel.targets_id && xsel.x_owner == inc.owner {
-				xsel.targets_id = 0
+			if xsel_in_current(inc) {
+				xsel.owners[inc.sel].targets_id = 0
 				xsel_make_source(conn, inc)
 			}
 			xsel_in_remove(inc)
 		} else {
 			if srv.debug {
-				log("xwm: clipboard transfer from X timed out")
+				log("xwm: selection transfer from X timed out")
 			}
 			xsel_in_done(conn, inc, false) // removes it
 		}

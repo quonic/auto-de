@@ -194,7 +194,7 @@ drag_update :: proc() {
 	} else if f := drag.focus; f != nil && drag_reaches(f.obj.conn) {
 		sx, sy := surface_local(f, seat.px, seat.py)
 		t := now_ms()
-		for d in selection.devices {
+		for d in selections[.Clipboard].devices {
 			if d.conn == f.obj.conn {
 				wl.wl_data_device_send_motion(d, t, wl.fixed_from_f64(sx), wl.fixed_from_f64(sy))
 			}
@@ -214,7 +214,7 @@ drag_refresh :: proc() {
 
 drag_send_leave :: proc() {
 	if f := drag.focus; f != nil && drag_reaches(f.obj.conn) {
-		for d in selection.devices {
+		for d in selections[.Clipboard].devices {
 			if d.conn == f.obj.conn {
 				wl.wl_data_device_send_leave(d)
 			}
@@ -240,7 +240,7 @@ drag_set_focus :: proc(s: ^Surface) {
 	}
 	serial := next_serial()
 	sx, sy := surface_local(s, seat.px, seat.py)
-	for d in selection.devices {
+	for d in selections[.Clipboard].devices {
 		if d.conn != s.obj.conn {
 			continue
 		}
@@ -261,7 +261,7 @@ drag_drop :: proc() {
 		drag_cancel()
 		return
 	}
-	for d in selection.devices {
+	for d in selections[.Clipboard].devices {
 		if d.conn == f.obj.conn {
 			wl.wl_data_device_send_drop(d)
 		}
@@ -756,7 +756,7 @@ method_drop :: proc(req: ^Request) {
 		return
 	}
 	has_device := false
-	for d in selection.devices {
+	for d in selections[.Clipboard].devices {
 		if d.conn == s.obj.conn {
 			has_device = true
 		}

@@ -140,9 +140,14 @@ Found and fixed during these checks (all of them also with one output):
   glamor). Xwayland's `xkbcomp` prints warnings about our keymap (shown with `--debug`); they
   are harmless. The first X app starts a few hundred milliseconds later, because Xwayland
   starts on the first X connection.
-- **X11 clipboard**: only `CLIPBOARD` is shared between X and Wayland apps. `PRIMARY`
-  (select, then middle-click) stays inside X, because Wayland has no primary selection here.
-  `MULTIPLE` conversions are refused.
+- **X11 clipboard**: `CLIPBOARD` and `PRIMARY` are shared between X and Wayland apps. `MULTIPLE`
+  conversions are refused.
+- **Primary selection** (select, then middle-click): checked with kitty, Konsole, KWrite, GTK 3, GTK 4
+  (zenity) and xterm. The app decides when it sets and pastes it:
+  - GTK apps paste on a middle click only when the GNOME setting `gtk-enable-primary-paste` is
+    on. They set the selection in both cases.
+  - KWrite sets it when text is selected by dragging, not by a double-click.
+  - xterm falls back to its own last selection when the primary selection is empty.
 - **Text input**: `type_text` types any Unicode text. Characters outside ASCII go through a
   temporary keymap with extra keys (see [CONTROL.md](CONTROL.md#keyboard)). Checked with
   KWrite (Qt 6, Wayland), zenity (GTK 4, Wayland) and xterm (X11): accents, Cyrillic, Greek,

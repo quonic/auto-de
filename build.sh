@@ -19,6 +19,7 @@ PROTOCOLS=(
 	protocols/single-pixel-buffer-v1.xml
 	protocols/xwayland-shell-v1.xml
 	protocols/xdg-output-unstable-v1.xml
+	protocols/primary-selection-unstable-v1.xml
 )
 
 gen() {

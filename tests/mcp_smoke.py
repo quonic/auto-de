@@ -80,6 +80,12 @@ assert "drop_data text/plain;charset=utf-8 dropped by mcp" in text(tool("app_out
 assert text(tool("get_state"))["last_drop"]["result"] == "finished"
 print("ok: drop onto window", dwin["id"])
 
+tool("clipboard_set", text="clip by mcp")
+tool("clipboard_set", text="primary by mcp", primary=True)
+got = [text(tool("clipboard_get"))["text"], text(tool("clipboard_get", primary=True))["text"]]
+assert got == ["clip by mcp", "primary by mcp"], got
+print("ok: clipboard and primary selection")
+
 proc.stdin.close()
 proc.wait(timeout=5)
 

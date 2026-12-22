@@ -1,24 +1,32 @@
 package server
 
-// wl_data_device_manager: clipboard (selection) between clients and the
-// automation API. Drag-and-drop is in dnd.odin; it shares Data_Source.
+// wl_data_device_manager and zwp_primary_selection_device_manager_v1: the
+// clipboard and the primary selection (select, then middle-click) between clients
+// and the automation API. Both are a Selection and share all the code below the
+// protocol objects. Drag-and-drop is in dnd.odin; it shares Data_Source.
 // Every transfer out of a source goes through data_source_send. Automation-owned
 // data is written by a non-blocking pipe writer on the loop, so a client that does
-// not read the pipe cannot stall the compositor. The CLIPBOARD of X apps is
-// bridged in xwm_selection.odin (.X11 sources, xwm_selection_changed).
+// not read the pipe cannot stall the compositor. CLIPBOARD and PRIMARY of X
+// apps are bridged in xwm_selection.odin (.X11 sources, xwm_selection_changed).
 
 import "core:strings"
 import "core:sys/linux"
 import wl "autode:wl"
 
+Selection_Kind :: enum {
+	Clipboard,
+	Primary,
+}
+
 Data_Source_Kind :: enum {
-	Wayland,    // a wl_data_source of a client
+	Wayland,    // a source object of a client
 	Automation, // set by clipboard_set
-	X11,        // CLIPBOARD of an X client (xwm_selection.odin)
+	X11,        // selection of an X client (xwm_selection.odin)
 }
 
 Data_Source :: struct {
 	kind:    Data_Source_Kind,
+	sel:     Selection_Kind, // which selection it is for; also the protocol of obj
 	obj:     ^wl.Object, // .Wayland only; nil once the client destroys it
 	mimes:   [dynamic]string,
 	text:    string, // .Automation: the clipboard content (or the dropped data)
@@ -35,11 +43,11 @@ Data_Source :: struct {
 
 Selection :: struct {
 	source:  ^Data_Source,
-	devices: [dynamic]^wl.Object, // all wl_data_device objects
+	devices: [dynamic]^wl.Object, // all device objects of its protocol
 	sent_to: ^wl.Connection, // client that last got a selection offer (keyboard focus)
 }
 
-selection: Selection
+selections: [Selection_Kind]Selection
 
 TEXT_MIMES := []string{"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"}
 
@@ -49,34 +57,79 @@ bind_data_device_manager :: proc(client: ^Client, obj: ^wl.Object) {
 
 data_device_manager_requests := wl.Wl_Data_Device_Manager_Requests {
 	create_data_source = proc(obj: ^wl.Object, id: ^wl.Object) {
-		src := new(Data_Source)
-		src.kind = .Wayland
-		src.obj = id
-		id.data = src
+		data_source_init(.Clipboard, id)
 		id.handlers = &data_source_requests
-		id.on_destroy = proc(obj: ^wl.Object) {
-			src := (^Data_Source)(obj.data)
-			src.obj = nil
-			dnd_source_destroyed(src)
-			if selection.source == src {
-				selection.source = nil
-				if !obj.conn.closing {
-					selection_broadcast()
-				}
-				xwm_selection_changed()
-			}
-			data_source_free(src)
-		}
 	},
 	get_data_device = proc(obj: ^wl.Object, id: ^wl.Object, seat_obj: ^wl.Object) {
 		id.handlers = &data_device_requests
-		id.on_destroy = proc(obj: ^wl.Object) { remove_obj(&selection.devices, obj) }
-		append(&selection.devices, id)
-		// A client with keyboard focus gets the current selection right away.
-		if kf := seat.kb_focus; kf != nil && kf.obj.conn == id.conn {
-			send_selection_to_device(id)
-		}
+		id.on_destroy = proc(obj: ^wl.Object) { remove_obj(&selections[.Clipboard].devices, obj) }
+		selection_add_device(.Clipboard, id)
 	},
+}
+
+bind_primary_selection_manager :: proc(client: ^Client, obj: ^wl.Object) {
+	obj.handlers = &primary_selection_manager_requests
+}
+
+primary_selection_manager_requests := wl.Zwp_Primary_Selection_Device_Manager_V1_Requests {
+	create_source = proc(obj: ^wl.Object, id: ^wl.Object) {
+		data_source_init(.Primary, id)
+		id.handlers = &primary_source_requests
+	},
+	get_device = proc(obj: ^wl.Object, id: ^wl.Object, seat_obj: ^wl.Object) {
+		id.handlers = &primary_device_requests
+		id.on_destroy = proc(obj: ^wl.Object) { remove_obj(&selections[.Primary].devices, obj) }
+		selection_add_device(.Primary, id)
+	},
+	destroy = proc(obj: ^wl.Object) {},
+}
+
+primary_source_requests := wl.Zwp_Primary_Selection_Source_V1_Requests {
+	offer = proc(obj: ^wl.Object, mime_type: string) {
+		src := (^Data_Source)(obj.data)
+		append(&src.mimes, strings.clone(mime_type))
+	},
+	destroy = proc(obj: ^wl.Object) {},
+}
+
+primary_device_requests := wl.Zwp_Primary_Selection_Device_V1_Requests {
+	set_selection = proc(obj: ^wl.Object, source: ^wl.Object, serial: u32) {
+		set_selection(.Primary, source == nil ? nil : (^Data_Source)(source.data))
+	},
+	destroy = proc(obj: ^wl.Object) {},
+}
+
+primary_offer_requests := wl.Zwp_Primary_Selection_Offer_V1_Requests {
+	receive = selection_offer_receive,
+	destroy = proc(obj: ^wl.Object) {},
+}
+
+// Give a new source object its Data_Source.
+data_source_init :: proc(sel: Selection_Kind, id: ^wl.Object) {
+	src := new(Data_Source)
+	src.kind = .Wayland
+	src.sel = sel
+	src.obj = id
+	id.data = src
+	id.on_destroy = proc(obj: ^wl.Object) {
+		src := (^Data_Source)(obj.data)
+		src.obj = nil
+		dnd_source_destroyed(src)
+		if selections[src.sel].source == src {
+			selections[src.sel].source = nil
+			selection_broadcast(src.sel)
+			xwm_selection_changed(src.sel)
+		}
+		data_source_free(src)
+	}
+}
+
+selection_add_device :: proc(sel: Selection_Kind, id: ^wl.Object) {
+	append(&selections[sel].devices, id)
+	// A client with keyboard focus gets the current selection right away.
+	if kf := seat.kb_focus; kf != nil && kf.obj.conn == id.conn {
+		send_selection_to_device(sel, id)
+	}
 }
 
 data_source_free :: proc(src: ^Data_Source) {
@@ -121,7 +174,7 @@ data_source_requests := wl.Wl_Data_Source_Requests {
 data_device_requests := wl.Wl_Data_Device_Requests {
 	start_drag = proc(obj: ^wl.Object, source: ^wl.Object, origin: ^wl.Object, icon: ^wl.Object, serial: u32) {
 		src := source == nil ? nil : (^Data_Source)(source.data)
-		if src != nil && (src.used || selection.source == src) {
+		if src != nil && (src.used || selections[.Clipboard].source == src) {
 			wl.post_error(obj, u32(wl.Wl_Data_Device_Error.used_source), "source has already been used")
 			return
 		}
@@ -138,68 +191,91 @@ data_device_requests := wl.Wl_Data_Device_Requests {
 			wl.post_error(obj, u32(wl.Wl_Data_Device_Error.used_source), "source was used for a drag")
 			return
 		}
-		set_selection(src)
+		set_selection(.Clipboard, src)
 	},
 	release = proc(obj: ^wl.Object) {},
 }
 
-set_selection :: proc(src: ^Data_Source) {
-	old := selection.source
+set_selection :: proc(sel: Selection_Kind, src: ^Data_Source) {
+	old := selections[sel].source
 	if old == src {
 		return
 	}
-	selection.source = src
+	selections[sel].source = src
 	if old != nil {
 		switch old.kind {
 		case .Wayland:
 			if old.obj != nil {
-				wl.wl_data_source_send_cancelled(old.obj)
+				switch old.sel {
+				case .Clipboard: wl.wl_data_source_send_cancelled(old.obj)
+				case .Primary:   wl.zwp_primary_selection_source_v1_send_cancelled(old.obj)
+				}
 			}
 		case .Automation, .X11:
 			data_source_free(old) // owned by the compositor
 		}
 	}
-	selection_broadcast()
-	xwm_selection_changed()
+	selection_broadcast(sel)
+	xwm_selection_changed(sel)
 }
 
 // Offer the selection to the client with keyboard focus.
-selection_broadcast :: proc() {
+selection_broadcast :: proc(sel: Selection_Kind) {
 	kf := seat.kb_focus
-	if kf == nil {
-		selection.sent_to = nil
+	if kf == nil || kf.obj.conn.closing {
+		selections[sel].sent_to = nil
 		return
 	}
-	for d in selection.devices {
+	for d in selections[sel].devices {
 		if d.conn == kf.obj.conn {
-			send_selection_to_device(d)
+			send_selection_to_device(sel, d)
 		}
 	}
-	selection.sent_to = kf.obj.conn
+	selections[sel].sent_to = kf.obj.conn
 }
 
 // Called when keyboard focus moves to another client.
 selection_focus_changed :: proc() {
 	kf := seat.kb_focus
-	if kf != nil && kf.obj.conn != selection.sent_to {
-		selection_broadcast()
+	for sel in Selection_Kind {
+		// Without focus this forgets sent_to: the client may be gone, and a new one
+		// can get a connection at the same address.
+		if kf == nil || kf.obj.conn != selections[sel].sent_to {
+			selection_broadcast(sel)
+		}
 	}
 }
 
-send_selection_to_device :: proc(device: ^wl.Object) {
-	src := selection.source
-	if src == nil {
-		wl.wl_data_device_send_selection(device, nil)
-		return
+send_selection_to_device :: proc(sel: Selection_Kind, device: ^wl.Object) {
+	src := selections[sel].source
+	offer: ^wl.Object
+	switch sel {
+	case .Clipboard:
+		if src == nil {
+			wl.wl_data_device_send_selection(device, nil)
+			return
+		}
+		offer = wl.object_create(device.conn, &wl.wl_data_offer_interface, device.version)
+		offer.handlers = &data_offer_requests
+		wl.wl_data_device_send_data_offer(device, offer)
+		for m in src.mimes {
+			wl.wl_data_offer_send_offer(offer, m)
+		}
+		wl.wl_data_device_send_selection(device, offer)
+	case .Primary:
+		if src == nil {
+			wl.zwp_primary_selection_device_v1_send_selection(device, nil)
+			return
+		}
+		offer = wl.object_create(device.conn, &wl.zwp_primary_selection_offer_v1_interface, device.version)
+		offer.handlers = &primary_offer_requests
+		wl.zwp_primary_selection_device_v1_send_data_offer(device, offer)
+		for m in src.mimes {
+			wl.zwp_primary_selection_offer_v1_send_offer(offer, m)
+		}
+		wl.zwp_primary_selection_device_v1_send_selection(device, offer)
 	}
-	offer := wl.object_create(device.conn, &wl.wl_data_offer_interface, device.version)
 	offer.data = src
-	offer.handlers = &data_offer_requests
-	wl.wl_data_device_send_data_offer(device, offer)
-	for m in src.mimes {
-		wl.wl_data_offer_send_offer(offer, m)
-	}
-	wl.wl_data_device_send_selection(device, offer)
 	// Offers keep a pointer to their source; drop it when the source changes.
 	append(&live_offers, offer)
 	offer.on_destroy = proc(obj: ^wl.Object) { remove_obj(&live_offers, obj) }
@@ -209,17 +285,20 @@ live_offers: [dynamic]^wl.Object
 
 data_offer_requests := wl.Wl_Data_Offer_Requests {
 	accept = proc(obj: ^wl.Object, serial: u32, mime_type: string) {},
-	receive = proc(obj: ^wl.Object, mime_type: string, fd: linux.Fd) {
-		src := (^Data_Source)(obj.data)
-		if src == nil || src != selection.source {
-			linux.close(fd)
-			return
-		}
-		data_source_send(src, mime_type, fd)
-	},
+	receive = selection_offer_receive,
 	destroy = proc(obj: ^wl.Object) {},
 	finish = proc(obj: ^wl.Object) {},
 	set_actions = proc(obj: ^wl.Object, dnd_actions: u32, preferred_action: u32) {},
+}
+
+// receive on an offer of either selection.
+selection_offer_receive :: proc(obj: ^wl.Object, mime_type: string, fd: linux.Fd) {
+	src := (^Data_Source)(obj.data)
+	if src == nil || src != selections[src.sel].source {
+		linux.close(fd)
+		return
+	}
+	data_source_send(src, mime_type, fd)
 }
 
 // Ask a source to write its data for mime into fd. Takes ownership of fd.
@@ -227,7 +306,10 @@ data_source_send :: proc(src: ^Data_Source, mime: string, fd: linux.Fd) {
 	switch src.kind {
 	case .Wayland:
 		if src.obj != nil {
-			wl.wl_data_source_send_send(src.obj, mime, fd)
+			switch src.sel {
+			case .Clipboard: wl.wl_data_source_send_send(src.obj, mime, fd)
+			case .Primary:   wl.zwp_primary_selection_source_v1_send_send(src.obj, mime, fd)
+			}
 		}
 		linux.close(fd) // the client got its own copy
 	case .Automation:
@@ -365,14 +447,15 @@ pipe_writers_shutdown :: proc() {
 // Automation: clipboard_set / clipboard_get
 // ---------------------------------------------------------------------------
 
-clipboard_set_text :: proc(text: string) {
+clipboard_set_text :: proc(sel: Selection_Kind, text: string) {
 	src := new(Data_Source)
 	src.kind = .Automation
+	src.sel = sel
 	src.text = strings.clone(text)
 	for m in TEXT_MIMES {
 		append(&src.mimes, strings.clone(m))
 	}
-	set_selection(src)
+	set_selection(sel, src)
 }
 
 Clipboard_Read :: struct {
@@ -385,10 +468,18 @@ Clipboard_Read :: struct {
 
 clipboard_reads: [dynamic]^Clipboard_Read
 
+// The selection a clipboard method is for: primary = true is the primary selection.
+clipboard_param :: proc(req: ^Request) -> Selection_Kind {
+	primary, _ := param_bool(req, "primary")
+	return primary ? .Primary : .Clipboard
+}
+
+// params: primary?
 // Ask the selection owner for text; replies asynchronously.
 clipboard_get_async :: proc(req: ^Request) {
-	src := selection.source
-	if src == nil {
+	sel := clipboard_param(req)
+	src := selections[sel].source
+	if src == nil || len(src.mimes) == 0 { // GTK 4 offers no types when nothing is selected
 		reply_raw(req, `{"text":null,"mime":null}`)
 		return
 	}
@@ -407,7 +498,7 @@ clipboard_get_async :: proc(req: ^Request) {
 		}
 	}
 	if mime == "" {
-		reply_error(req, "the clipboard has no text (offered types are not text)")
+		reply_error(req, sel == .Primary ? "the primary selection has no text (offered types are not text)" : "the clipboard has no text (offered types are not text)")
 		return
 	}
 	fds: [2]linux.Fd

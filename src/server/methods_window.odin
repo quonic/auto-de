@@ -19,14 +19,14 @@ register_window_methods :: proc() {
 	register_method("clipboard_set", method_clipboard_set)
 }
 
-// params: text
+// params: text, primary?
 method_clipboard_set :: proc(req: ^Request) {
 	text, ok := param_string(req, "text")
 	if !ok {
 		reply_error(req, "clipboard_set needs \"text\"")
 		return
 	}
-	clipboard_set_text(text)
+	clipboard_set_text(clipboard_param(req), text)
 	reply_ok(req)
 }
 

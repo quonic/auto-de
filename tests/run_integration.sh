@@ -434,6 +434,45 @@ echo "test: launch x11=true needs Xwayland"
 OUT=$(ctl launch '{"command":["true"],"x11":true}' 2>&1) && fail "x11 launch without Xwayland must fail"
 grep -q 'needs Xwayland' <<< "$OUT" || fail "x11 launch error message: $OUT"
 
+echo "test: primary selection (select, then middle-click)"
+# Set and read from automation; the clipboard is separate.
+ctl clipboard_get primary=true | grep -q '"text":null' || fail "the primary selection is not empty at first"
+ctl clipboard_set text='on the clipboard' >/dev/null
+ctl clipboard_set text='from automation' primary=true >/dev/null
+ctl clipboard_get primary=true | grep -q '"text":"from automation"' || fail "clipboard_set primary=true"
+ctl clipboard_get | grep -q '"text":"on the clipboard"' || fail "the primary selection changed the clipboard"
+PRIM_IN=$(launch_pid "{\"command\":[\"$CLIENT\",\"--primary\",\"--paste\",\"print\",\"--title\",\"PrimIn\",\"--size\",\"120x80\"]}")
+ctl wait_for_window title=PrimIn >/dev/null || fail "primary paste window"
+wait_output "$PRIM_IN" 'paste_text from automation' || fail "client did not get the primary selection"
+# Another client takes it, then goes away: the selection is empty.
+PRIM_OUT=$(launch_pid "{\"command\":[\"$CLIENT\",\"--primary\",\"--copy\",\"from a client\",\"--title\",\"PrimOut\",\"--size\",\"120x80\"]}")
+ctl wait_for_window title=PrimOut >/dev/null || fail "primary copy window"
+wait_output "$PRIM_OUT" 'copy_set' || fail "client did not set the primary selection"
+ctl clipboard_get primary=true | grep -q '"text":"from a client"' || fail "clipboard_get primary=true from a client"
+ctl clipboard_get | grep -q '"text":"on the clipboard"' || fail "a client's primary selection changed the clipboard"
+ctl close window_id=$(win_id PrimOut) >/dev/null
+wait_output "$PRIM_IN" 'paste_none' || fail "the primary selection was kept after its owner exited"
+ctl clipboard_get primary=true | grep -q '"text":null' || fail "clipboard_get primary=true after the owner exited"
+# An unfocused window gets no offer until a click focuses it, and then the offer
+# comes before the button press, so a middle click pastes the new text.
+ctl launch "{\"command\":[\"$CLIENT\",\"--title\",\"PrimTop\",\"--size\",\"120x80\"]}" >/dev/null
+ctl wait_for_window title=PrimTop >/dev/null || fail "window on top"
+PTOP=$(win_id PrimTop); PIN=$(win_id PrimIn)
+state_is "win($PTOP)['focused'] and not win($PIN)['focused']" || fail "PrimTop did not take the focus"
+ctl clipboard_set text='set later' primary=true >/dev/null
+ctl app_output pid="$PRIM_IN" stream=stdout | grep -q 'set later' && fail "an unfocused client got the primary selection"
+ctl move window_id=$PIN x=300 y=200 >/dev/null
+ctl move window_id=$PTOP x=20 y=20 >/dev/null
+ctl mouse_click target=window.$PIN button=middle >/dev/null
+wait_output "$PRIM_IN" 'button 274 released' || fail "no middle click"
+ctl app_output pid="$PRIM_IN" stream=stdout | python3 -I -c "
+import json, sys
+lines = json.load(sys.stdin)['stdout'].splitlines()
+sys.exit(0 if lines.index('paste_text set later') < lines.index('button 274 pressed') else 1)" \
+	|| fail "the primary selection was not offered before the middle click"
+ctl close window_id=$PIN >/dev/null
+ctl close window_id=$PTOP >/dev/null
+
 echo "test: quit"
 ctl quit >/dev/null
 wait "$SERVER_PID" || fail "server exit status"
@@ -1020,7 +1059,7 @@ if command -v Xwayland >/dev/null; then
 	[[ $(xwl_state) == listening ]] || fail "not listening again after Xwayland died"
 	[[ $(x_hello "$XN" fs) == 1 ]] || fail "Xwayland did not restart"
 
-	echo "test: X11 clipboard bridge (CLIPBOARD, INCR, UTF-8)"
+	echo "test: X11 selection bridge (CLIPBOARD, PRIMARY, INCR, UTF-8)"
 	X11_CLIENT=./build/x11_client
 	CLIP_PIDS=()
 	# Poll a file for a line.
@@ -1032,11 +1071,12 @@ if command -v Xwayland >/dev/null; then
 		done
 		return 1
 	}
-	# Poll clipboard_get until its text equals the contents of a file ("null": no selection).
+	# Poll clipboard_get until its text equals the contents of a file ("null": no
+	# selection). The other arguments go to clipboard_get.
 	wait_clip() {
 		local tries=50
 		while (( tries-- > 0 )); do
-			ctl clipboard_get | python3 -I -c "
+			ctl clipboard_get "${@:2}" | python3 -I -c "
 import json, sys
 t = json.load(sys.stdin).get('text')
 want = None if sys.argv[1] == 'null' else open(sys.argv[1], encoding='utf-8').read()
@@ -1135,6 +1175,24 @@ PY
 	start_x xown2 --set-clipboard 'back to x'
 	wait_file "$WORK/wcopy.out" copy_cancelled || fail "Wayland source not cancelled when X took CLIPBOARD"
 	ctl clipboard_get | grep -q '"text":"back to x"' || fail "clipboard_get after X took CLIPBOARD back"
+	# PRIMARY is bridged the same way and does not touch CLIPBOARD.
+	start_x xprim --primary --set-clipboard-file "$WORK/big.txt"
+	XPRIM=$LAST_PID
+	wait_file "$WORK/xprim.out" clipboard_owner || fail "x11_client did not take PRIMARY"
+	wait_clip "$WORK/big.txt" primary=true || fail "clipboard_get primary=true does not return the X owner's text"
+	ctl clipboard_get | grep -q '"text":"back to x"' || fail "an X PRIMARY owner changed the clipboard"
+	start_wl wprim --primary --paste print
+	wait_file "$WORK/wprim.out" paste_text || fail "Wayland client got no primary selection from X"
+	line_is "$WORK/wprim.out" paste_text "$WORK/big.txt" || fail "Wayland client read other text than the X PRIMARY owner offered"
+	start_wl wprimset --primary --copy "$(cat "$WORK/wl.txt")"
+	wait_file "$WORK/xprim.out" clipboard_lost || fail "the X owner kept PRIMARY after a Wayland client took it"
+	kill "$XPRIM"; wait "$XPRIM" 2>/dev/null || true
+	start_x xprimget --primary --get-clipboard
+	wait_file "$WORK/xprimget.out" '^clipboard: ' || fail "x11_client got no PRIMARY"
+	line_is "$WORK/xprimget.out" clipboard: "$WORK/wl.txt" || fail "X client read other PRIMARY text than the Wayland client offered"
+	start_x xclipget --get-clipboard
+	wait_file "$WORK/xclipget.out" '^clipboard: ' || fail "x11_client got no CLIPBOARD beside PRIMARY"
+	grep -q '^clipboard: back to x$' "$WORK/xclipget.out" || fail "CLIPBOARD changed with PRIMARY"
 	timeout 2 "$AUTODE" ctl get_state >/dev/null || fail "get_state after the clipboard tests"
 	for p in "${CLIP_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
 	for p in "${CLIP_PIDS[@]}"; do wait "$p" 2>/dev/null || true; done
