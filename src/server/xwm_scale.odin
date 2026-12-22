@@ -65,14 +65,15 @@ x_native_surface :: proc(s: ^Surface) -> bool {
 }
 
 // Physical screen position of an X native surface: the X position of its window
-// (a managed window's X position is phys of its logical content position).
+// (for a managed window phys of its logical content position, minus its margin).
 x_native_pos :: proc(s: ^Surface) -> (int, int, bool) {
 	xw := s.xwl_window
 	if xw == nil {
 		return 0, 0, false
 	}
 	if w := xw.window; w != nil {
-		return x_from_logical(w.x), x_from_logical(w.y), w.mapped
+		x, y := xwm_window_x_pos(xw)
+		return x, y, w.mapped
 	}
 	if xw.in_overlays {
 		return xw.x, xw.y, true // override-redirect: its own X position

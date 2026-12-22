@@ -135,11 +135,11 @@ Found and fixed during these checks (all of them also with one output):
   equivalent of the size bounds Wayland apps get). While an X menu is open, a click outside
   the app's windows only closes the menu (menus are recognized by `_NET_WM_WINDOW_TYPE`; a
   menu without a type, like xterm's, closes on button release anyway). GTK apps with their own
-  title bar, forced onto X11, include their shadow margin in the window (`_GTK_FRAME_EXTENTS`
-  is not read), so their `content` rectangle is about 10 px larger than on Wayland. No GPU
-  acceleration for X apps (Xwayland runs without glamor). Xwayland's `xkbcomp` prints warnings
-  about our keymap (shown with `--debug`); they are harmless. The first X app starts a few
-  hundred milliseconds later, because Xwayland starts on the first X connection.
+  title bar draw the same shadow as on Wayland; it is not part of `content`, and clicks on it go
+  to what is below (`_GTK_FRAME_EXTENTS`). No GPU acceleration for X apps (Xwayland runs without
+  glamor). Xwayland's `xkbcomp` prints warnings about our keymap (shown with `--debug`); they
+  are harmless. The first X app starts a few hundred milliseconds later, because Xwayland
+  starts on the first X connection.
 - **X11 clipboard**: only `CLIPBOARD` is shared between X and Wayland apps. `PRIMARY`
   (select, then middle-click) stays inside X, because Wayland has no primary selection here.
   `MULTIPLE` conversions are refused.
