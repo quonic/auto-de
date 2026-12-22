@@ -15,7 +15,8 @@ package server
 //                    MapRequest makes a new Window
 //   DestroyNotify    the record goes away
 // X root coordinates are screen coordinates: the X window's position is the
-// window content origin (w.x, w.y). X11_Window fields are X units, Window fields
+// window content origin (w.x, w.y), minus the shadow margin that a GTK window with
+// its own title bar draws around its content (_GTK_FRAME_EXTENTS). X11_Window fields are X units, Window fields
 // logical; they differ in X native mode at scale > 1, where X units are physical
 // (x_from_logical / logical_from_x, see xwm_scale.odin). Override-redirect windows (menus,
 // tooltips) are not managed: while mapped they are overlays (srv.overlays),
@@ -37,6 +38,7 @@ Xwm_Win_Atom :: enum {
 	_NET_WM_MOVERESIZE,
 	_NET_CLOSE_WINDOW,
 	_NET_FRAME_EXTENTS,
+	_GTK_FRAME_EXTENTS,
 	_NET_WM_WINDOW_TYPE_MENU,
 	_NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
 	_NET_WM_WINDOW_TYPE_POPUP_MENU,
@@ -52,6 +54,9 @@ X11_Window :: struct {
 	serial:            u64,      // WL_SURFACE_SERIAL, 0 = none yet
 	x, y:              int,      // X geometry (root = screen coordinates, X units)
 	width, height:     int,
+	extents:           Insets,   // _GTK_FRAME_EXTENTS: invisible margin inside the X window (X units)
+	extents_reads:     int,      // reads of it on the way: ConfigureRequests wait for them
+	waiting_request:   Maybe(x11.Configure_Request_Event),
 	override_redirect: bool,
 	in_overlays:       bool,     // override-redirect and mapped: in srv.overlays
 	props_ready:       bool,     // the properties asked for at MapRequest have arrived
@@ -71,6 +76,8 @@ X11_Window :: struct {
 	input:             bool,   // WM_HINTS input (true when absent)
 	transient_for:     x11.Window,
 	window_type:       x11.Atom, // first _NET_WM_WINDOW_TYPE entry
+	hint_min:          [2]int,   // WM_NORMAL_HINTS sizes (X units, with the margin), 0 = none
+	hint_max:          [2]int,
 }
 
 Xwm_Windows :: struct {
@@ -82,12 +89,13 @@ Xwm_Windows :: struct {
 xwin: Xwm_Windows
 
 // Properties read when a window is managed (and again on PropertyNotify).
-xwm_watched_props :: proc() -> [11]x11.Atom {
+xwm_watched_props :: proc() -> [12]x11.Atom {
 	A := &xwm.atoms
 	return {
 		x11.ATOM_WM_NAME, A[._NET_WM_NAME], x11.ATOM_WM_CLASS, A[._NET_WM_PID], A[.WM_PROTOCOLS],
 		x11.ATOM_WM_HINTS, x11.ATOM_WM_NORMAL_HINTS, A[._MOTIF_WM_HINTS], x11.ATOM_WM_TRANSIENT_FOR,
-		A[._NET_WM_WINDOW_TYPE], A[._NET_WM_STATE],
+		// Before _NET_WM_STATE: an initial maximize needs the content size.
+		A[._NET_WM_WINDOW_TYPE], xwin.atoms[._GTK_FRAME_EXTENTS], A[._NET_WM_STATE],
 	}
 }
 
@@ -118,6 +126,7 @@ xwm_supported_atoms :: proc() -> []u32 {
 		A[._NET_CLIENT_LIST], A[._NET_WM_STATE], A[._NET_WM_WINDOW_TYPE],
 		B[._NET_WM_STATE_MAXIMIZED_VERT], B[._NET_WM_STATE_MAXIMIZED_HORZ], B[._NET_WM_STATE_HIDDEN],
 		B[._NET_WM_STATE_FOCUSED], B[._NET_WM_STATE_FULLSCREEN], B[._NET_WM_MOVERESIZE], B[._NET_CLOSE_WINDOW], B[._NET_FRAME_EXTENTS],
+		B[._GTK_FRAME_EXTENTS], // GTK draws shadows only when it is listed here
 	}
 	out := make([]u32, len(list), context.temp_allocator)
 	for a, i in list {
@@ -188,7 +197,23 @@ xwm_record_free :: proc(xw: ^X11_Window) {
 // ---------------------------------------------------------------------------
 
 xwm_window_geometry :: proc(xw: ^X11_Window) -> render.Rect {
-	return {0, 0, logical_from_x(xw.width), logical_from_x(xw.height)}
+	e := xw.extents
+	return {
+		logical_from_x(e.l), logical_from_x(e.t),
+		logical_from_x(max(xw.width - e.l - e.r, 1)), logical_from_x(max(xw.height - e.t - e.b, 1)),
+	}
+}
+
+// X position of a managed window: its content position minus the margin.
+xwm_window_x_pos :: proc(xw: ^X11_Window) -> (int, int) {
+	return x_from_logical(xw.window.x) - xw.extents.l, x_from_logical(xw.window.y) - xw.extents.t
+}
+
+// Set the X size from a logical content size (0 = keep).
+@(private = "file")
+xwm_set_content_size :: proc(xw: ^X11_Window, w, h: int) {
+	if w > 0 { xw.width = max(x_from_logical(w), 1) + xw.extents.l + xw.extents.r }
+	if h > 0 { xw.height = max(x_from_logical(h), 1) + xw.extents.t + xw.extents.b }
 }
 
 // Apply the requested size (req_w/req_h, 0 = keep) and the current position,
@@ -199,8 +224,7 @@ xwm_window_configure :: proc(xw: ^X11_Window, force := false) {
 	if w == nil || xwm.conn == nil {
 		return
 	}
-	if w.req_w > 0 { xw.width = x_from_logical(w.req_w) }
-	if w.req_h > 0 { xw.height = x_from_logical(w.req_h) }
+	xwm_set_content_size(xw, w.req_w, w.req_h)
 	shell_window_committed(w) // keeps the opposite edge fixed in left/top resizes
 	xwm_send_geometry(xw, force)
 	xwm_update_net_state(xw)
@@ -218,10 +242,10 @@ xwm_send_geometry :: proc(xw: ^X11_Window, force := false) {
 	}
 	// The size goes through the logical size, so an X size that no logical size
 	// maps to (native mode at a fractional scale) becomes phys of the logical one.
-	r := render.Rect{
-		x_from_logical(w.x), x_from_logical(w.y),
-		max(x_from_logical(logical_from_x(xw.width)), 1), max(x_from_logical(logical_from_x(xw.height)), 1),
-	}
+	g := xwm_window_geometry(xw)
+	xwm_set_content_size(xw, g.w, g.h)
+	x, y := xwm_window_x_pos(xw)
+	r := render.Rect{x, y, xw.width, xw.height}
 	if !force && xw.sent_valid && xw.sent == r {
 		return
 	}
@@ -448,6 +472,8 @@ xwm_manage :: proc(xw: ^X11_Window) {
 	xw.props_ready = false
 	xw.sent_valid = false
 	xw.net_state_valid = false
+	xw.extents = {}
+	xw.waiting_request = nil
 	append(&srv.windows, w)
 
 	x11.change_window_attributes(conn, xw.xid, x11.value_list({x11.CW_EVENT_MASK, XWM_MANAGED_EVENT_MASK}))
@@ -600,6 +626,11 @@ xwm_fetch_property :: proc(xid: x11.Window, prop: x11.Atom, initial: bool) {
 	if initial {
 		key |= INITIAL_READ
 	}
+	if prop == xwin.atoms[._GTK_FRAME_EXTENTS] {
+		if xw := xwm_find(xid); xw != nil {
+			xw.extents_reads += 1
+		}
+	}
 	x11.get_property(xwm.conn, xid, prop, xwm_on_property, rawptr(uintptr(key)))
 }
 
@@ -610,7 +641,14 @@ xwm_on_property :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error,
 	xid := x11.Window(key & 0xffff_ffff)
 	prop := x11.Atom((key &~ INITIAL_READ) >> 32)
 	xw := xwm_find(xid)
-	if xw == nil || err != nil {
+	if xw == nil {
+		return
+	}
+	if prop == xwin.atoms[._GTK_FRAME_EXTENTS] {
+		xwm_on_extents(conn, xw, p, initial)
+		return
+	}
+	if err != nil {
 		return
 	}
 	A := &xwm.atoms
@@ -653,15 +691,14 @@ xwm_on_property :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error,
 			break
 		}
 		h, ok := x11.property_size_hints(p)
-		w.min_w, w.min_h, w.max_w, w.max_h = 0, 0, 0, 0
-		// Window sizes are logical: the X size of a minimum is at least it, that
-		// of a maximum at most it.
+		xw.hint_min, xw.hint_max = {}, {}
 		if ok && h.flags & x11.SIZE_HINT_P_MIN_SIZE != 0 {
-			w.min_w, w.min_h = logical_from_x(max(int(h.min_width), 0)), logical_from_x(max(int(h.min_height), 0))
+			xw.hint_min = {int(h.min_width), int(h.min_height)}
 		}
 		if ok && h.flags & x11.SIZE_HINT_P_MAX_SIZE != 0 {
-			w.max_w, w.max_h = logical_from_x_max(max(int(h.max_width), 0)), logical_from_x_max(max(int(h.max_height), 0))
+			xw.hint_max = {int(h.max_width), int(h.max_height)}
 		}
+		xwm_update_size_limits(xw)
 	case A[._MOTIF_WM_HINTS]:
 		if w == nil {
 			break
@@ -688,6 +725,53 @@ xwm_on_property :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error,
 		if initial && w != nil && x11.property_has_atom(p, B[._NET_WM_STATE_FULLSCREEN]) {
 			window_set_fullscreen(w, true)
 		}
+	}
+}
+
+// Window sizes are logical content sizes: the X size of a minimum is at least it,
+// that of a maximum at most it. The hints include the margin.
+@(private = "file")
+xwm_update_size_limits :: proc(xw: ^X11_Window) {
+	w := xw.window
+	e := xw.extents
+	w.min_w = logical_from_x(max(xw.hint_min.x - e.l - e.r, 0))
+	w.min_h = logical_from_x(max(xw.hint_min.y - e.t - e.b, 0))
+	w.max_w = xw.hint_max.x > 0 ? max(logical_from_x_max(xw.hint_max.x - e.l - e.r), 1) : 0
+	w.max_h = xw.hint_max.y > 0 ? max(logical_from_x_max(xw.hint_max.y - e.t - e.b), 1) : 0
+}
+
+// _GTK_FRAME_EXTENTS arrived: left, right, top, bottom; {} without the property.
+@(private = "file")
+xwm_on_extents :: proc(conn: ^x11.Connection, xw: ^X11_Window, p: x11.Property, initial: bool) {
+	xw.extents_reads -= 1
+	if xw.window == nil {
+		return
+	}
+	e: Insets
+	if p.type == x11.ATOM_CARDINAL && x11.property_u32_count(p) >= 4 {
+		MAX :: 1024 // far more than any shadow: keeps the sizes sane
+		v: [4]int
+		for i in 0 ..< 4 {
+			v[i] = int(min(x11.property_u32(p, i), MAX))
+		}
+		e = {l = v[0], r = v[1], t = v[2], b = v[3]}
+	}
+	if e != xw.extents {
+		// At first the X window has its margin already. Later (GTK drops the shadow
+		// of a maximized window) the content keeps its size and place, and the X
+		// window changes around it.
+		g := xwm_window_geometry(xw)
+		xw.extents = e
+		xwm_update_size_limits(xw)
+		if !initial {
+			xwm_set_content_size(xw, g.w, g.h)
+			xwm_window_configure(xw)
+		}
+		damage_all()
+	}
+	if req, waiting := xw.waiting_request.?; waiting && xw.extents_reads == 0 {
+		xw.waiting_request = nil
+		xwm_configure_request(conn, req)
 	}
 }
 
@@ -825,9 +909,21 @@ xwm_configure_request :: proc(conn: ^x11.Connection, e: x11.Configure_Request_Ev
 	// Managed: honor the size within the hints, never the position (the
 	// cascade places windows deterministically). Always answer (ICCCM 4.1.5).
 	w := xw.window
+	if xw.extents_reads > 0 {
+		// The size may belong to a margin we do not know yet: answer after the read.
+		req := e
+		if old, waiting := xw.waiting_request.?; waiting {
+			if m & x11.CONFIG_WIDTH == 0 { req.width = old.width }
+			if m & x11.CONFIG_HEIGHT == 0 { req.height = old.height }
+			req.value_mask |= old.value_mask
+		}
+		xw.waiting_request = req
+		return
+	}
 	if !w.maximized && !w.fullscreen && m & (x11.CONFIG_WIDTH | x11.CONFIG_HEIGHT) != 0 {
-		nw := logical_from_x(m & x11.CONFIG_WIDTH != 0 ? int(e.width) : xw.width)
-		nh := logical_from_x(m & x11.CONFIG_HEIGHT != 0 ? int(e.height) : xw.height)
+		ext := xw.extents
+		nw := logical_from_x((m & x11.CONFIG_WIDTH != 0 ? int(e.width) : xw.width) - ext.l - ext.r)
+		nh := logical_from_x((m & x11.CONFIG_HEIGHT != 0 ? int(e.height) : xw.height) - ext.t - ext.b)
 		nw = max(nw, w.min_w, 1)
 		nh = max(nh, w.min_h, 1)
 		if w.max_w > 0 { nw = min(nw, w.max_w) }

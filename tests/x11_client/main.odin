@@ -10,6 +10,10 @@
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
 //   --no-decorations:    _MOTIF_WM_HINTS without decorations
+//   --gtk-extents L,R,T,B: _GTK_FRAME_EXTENTS (the shadow margin of GTK) with that margin
+//                        inside --size, and no decorations. A right press sets it to 0; a
+//                        middle press sets it again and asks for 20x10 more content at the
+//                        same time
 //   --fullscreen:        _NET_WM_STATE_FULLSCREEN in _NET_WM_STATE before mapping (EWMH)
 //   --motion:            also print pointer motion
 //   --drag-move:         a left button press asks the WM to move the window
@@ -58,6 +62,7 @@ Atom_Id :: enum {
 	_NET_WM_PID,
 	_MOTIF_WM_HINTS,
 	_NET_WM_MOVERESIZE,
+	_GTK_FRAME_EXTENTS,
 	UTF8_STRING,
 	CLIPBOARD,
 	TARGETS,
@@ -110,6 +115,8 @@ App :: struct {
 	class:          string,
 	take_focus:     bool,
 	no_decorations: bool,
+	extents:        [4]u32, // --gtk-extents
+	has_extents:    bool,
 	fullscreen:     bool, // --fullscreen
 	motion:         bool,
 	drag_move:      bool,
@@ -329,6 +336,9 @@ create_main_window :: proc() {
 		fs := [1]u32{u32(atom(._NET_WM_STATE_FULLSCREEN))}
 		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(._NET_WM_STATE), x11.ATOM_ATOM, fs[:])
 	}
+	if app.has_extents {
+		set_extents(app.extents)
+	}
 	if app.no_decorations {
 		motif := [5]u32{x11.MOTIF_HINT_DECORATIONS, 0, 0, 0, 0}
 		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(._MOTIF_WM_HINTS), atom(._MOTIF_WM_HINTS), motif[:])
@@ -411,6 +421,11 @@ popup_color :: proc(x, y, w, h: int) -> u32 {
 }
 
 // PutImage in horizontal bands that each fit in one request.
+set_extents :: proc(e: [4]u32) {
+	e := e
+	x11.change_property_u32s(app.conn, x11.PROP_MODE_REPLACE, app.win, atom(._GTK_FRAME_EXTENTS), x11.ATOM_CARDINAL, e[:])
+}
+
 draw :: proc(win: x11.Window, w, h: int) {
 	if w <= 0 || h <= 0 {
 		return
@@ -470,6 +485,16 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 			break
 		}
 		emit("%sbutton %d pressed %d %d", prefix(e.event), e.detail, e.event_x, e.event_y)
+		if app.has_extents && e.detail == 3 {
+			set_extents({})
+		}
+		if app.has_extents && e.detail == 2 {
+			// In this order GTK does it too: the size already includes the new margin.
+			set_extents(app.extents)
+			w := u32(app.width) + app.extents[0] + app.extents[1] + 20
+			h := u32(app.height) + app.extents[2] + app.extents[3] + 10
+			x11.configure_window(app.conn, app.win, x11.value_list({x11.CONFIG_WIDTH, w}, {x11.CONFIG_HEIGHT, h}))
+		}
 		if app.drag_move && e.detail == 1 && e.event == app.win {
 			MOVERESIZE_MOVE :: 8
 			msg := x11.client_message_from_u32(app.win, atom(._NET_WM_MOVERESIZE),
@@ -846,6 +871,18 @@ main :: proc() {
 		case arg == "--min-size" && has_value:
 			i += 1
 			app.min_w, app.min_h, ok = parse_pair(args[i], "x")
+		case arg == "--gtk-extents" && has_value:
+			i += 1
+			parts := strings.split(args[i], ",", context.temp_allocator)
+			ok = len(parts) == 4
+			for p, n in parts {
+				if n < 4 {
+					v, _ := strconv.parse_int(p)
+					app.extents[n] = u32(v)
+				}
+			}
+			app.has_extents = ok
+			app.no_decorations = true
 		case arg == "--take-focus":
 			app.take_focus = true
 		case arg == "--randr":

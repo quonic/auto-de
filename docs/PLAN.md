@@ -400,9 +400,8 @@ Notes (as built, `src/server/xwm_selection.odin`):
 - [x] Found while testing: a window resized right before its MapRequest (GTK dialogs, zenity)
       was managed with its creation size (1x1), because the ConfigureNotify came after the
       MapRequest. Pass-through ConfigureRequests now update the recorded geometry at once.
-- Not done: `_GTK_FRAME_EXTENTS` (the shadow margin of GTK client-side decorations on X11) is
-  not read, so such windows' `content` includes the shadow. Only matters for GTK apps forced
-  onto X11; documented in COMPATIBILITY.md.
+- [x] `_GTK_FRAME_EXTENTS` (the shadow margin of GTK client-side decorations on X11), added
+      later: it is advertised in `_NET_SUPPORTED`, and the margin is not part of `content`.
 - [x] X apps can open windows larger than the screen (gtk3-widget-factory: 1366x741 on a
       1280x800 screen): Wayland apps get `configure_bounds`, X apps nothing. Decided with the
       user: no clamping (an app that does not fit, does not fit; its minimum size is respected);

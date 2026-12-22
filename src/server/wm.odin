@@ -168,7 +168,8 @@ surface_screen_pos :: proc(s: ^Surface) -> (int, int, bool) {
 	}
 	if xw := s.xwl_window; xw != nil {
 		if xw.window != nil {
-			return xw.window.x, xw.window.y, xw.window.mapped
+			g := xwm_window_geometry(xw)
+			return xw.window.x - g.x, xw.window.y - g.y, xw.window.mapped
 		}
 		if xw.in_overlays {
 			return logical_from_x(xw.x), logical_from_x(xw.y), true // override-redirect: its own X position

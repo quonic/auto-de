@@ -1304,6 +1304,36 @@ PY
 	for _ in $(seq 50); do state_is "len(d['windows']) == 1" && break; sleep 0.1; done
 	state_is "len(d['windows']) == 1 and d['windows'][0]['title'] == 'Stays' and d['windows'][0]['focused']" \
 		|| fail "X windows still listed after Xwayland died"
+	echo "test: _GTK_FRAME_EXTENTS (the shadow margin is not content)"
+	# A 200x150 X window with a margin of 10, 20, 30, 40 (left, right, top, bottom): 170x80 content.
+	XG=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--gtk-extents\",\"10,20,30,40\",\"--min-size\",\"170x120\",\"--title\",\"Shadow\",\"--size\",\"200x150\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title=Shadow timeout_ms=5000 >/dev/null || fail "window with a margin"
+	GWIN=$(win_id Shadow)
+	shadow_is() { for _ in $(seq 30); do state_is "win($GWIN)['content'] == {'x': $1, 'y': $2, 'width': $3, 'height': $4}" && return 0; sleep 0.1; done; fail "content of the window with a margin is not $*: $5"; }
+	ctl move window_id=$GWIN x=100 y=50 >/dev/null
+	shadow_is 100 50 170 80 "after the map and a move"
+	wait_output "$XG" 'configure 200 150 90 20 synthetic' || fail "the X position must include the margin"
+	ctl mouse_click x=100 y=50 >/dev/null
+	wait_output "$XG" 'button 1 pressed 10 30' || fail "click position in a window with a margin"
+	ctl mouse_click x=95 y=60 | grep -q "\"window_id\":$GWIN" && fail "the margin must not take clicks"
+	ctl resize window_id=$GWIN width=100 height=50 >/dev/null
+	shadow_is 100 50 100 50 "after a resize"
+	wait_output "$XG" 'drawn 130 120' || fail "the X size must include the margin"
+	ctl maximize window_id=$GWIN >/dev/null
+	shadow_is 0 0 640 452 "maximized"
+	wait_output "$XG" 'configure 670 522 -10 -30' || fail "the margin of a maximized window must be outside the screen"
+	ctl mouse_click x=300 y=300 button=right >/dev/null   # the margin goes away
+	wait_output "$XG" 'drawn 640 452' || fail "without the margin the X window is the content"
+	shadow_is 0 0 640 452 "maximized without the margin"
+	ctl restore window_id=$GWIN >/dev/null
+	shadow_is 100 50 100 50 "restored without the margin"
+	wait_output "$XG" 'drawn 100 50' || fail "X size without the margin"
+	ctl mouse_click x=120 y=60 button=middle >/dev/null   # margin and size change together
+	# It asks for 120x60 content; the minimum X width of 170 is 140 without the margin.
+	wait_output "$XG" 'drawn 170 130' || fail "X size with the margin again"
+	shadow_is 100 50 140 60 "a new margin and a new size at the same time"
+	ctl close window_id=$GWIN >/dev/null
+	wait_output "$XG" close || fail "window with a margin did not close"
 	ctl quit >/dev/null
 	wait "$SERVER_PID" || fail "server exit status (managed X windows)"
 	SERVER_PID=
@@ -1426,6 +1456,17 @@ PY
 	check_golden native2_x11_override_redirect
 	ctl mouse_click x=320 y=420 >/dev/null
 	wait_output "$XO" 'popup_button 1 pressed 40 40' || fail "click in native mode did not reach the override-redirect window at physical (40,40)"
+	# _GTK_FRAME_EXTENTS is physical: 340x260 with a margin of 20 is 150x110 logical.
+	XG=$(ctl launch "{\"command\":[\"$X11CLIENT\",\"--gtk-extents\",\"20,20,20,20\",\"--title\",\"Shadow\",\"--size\",\"340x260\"]}" | grep -o '"pid":[0-9]*' | cut -d: -f2)
+	ctl wait_for_window title=Shadow timeout_ms=5000 >/dev/null || fail "window with a margin in native mode"
+	GWIN=$(win_id Shadow)
+	ctl move window_id=$GWIN x=100 y=50 >/dev/null
+	state_is "win($GWIN)['content'] == {'x': 100, 'y': 50, 'width': 150, 'height': 110}" || fail "content of a window with a margin in native mode"
+	wait_output "$XG" 'configure 340 260 180 80 synthetic' || fail "X position of a window with a margin in native mode"
+	ctl mouse_click x=100 y=50 >/dev/null
+	wait_output "$XG" 'button 1 pressed 20 20' || fail "click position in a window with a margin in native mode"
+	ctl close window_id=$GWIN >/dev/null
+	wait_output "$XG" close || fail "window with a margin in native mode did not close"
 	ctl quit >/dev/null
 	wait "$SERVER_PID" || fail "server exit status (X native at scale 2)"
 	SERVER_PID=
