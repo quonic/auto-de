@@ -104,6 +104,8 @@ Never act without a wait after a launch, a click or typing. Apps redraw asynchro
   types into the window that has keyboard focus, so click the field first.
 - If an app shows wrong characters for non-ASCII text (it reads raw key codes), paste
   instead: `clipboard_set text="..."`, then `key combo=ctrl+v`.
+- `clipboard_get primary=true` returns the text that is selected in an app, without a copy.
+  `clipboard_set text="..." primary=true`, then `mouse_click button=middle`, pastes by middle click.
 - If a modifier seems stuck after `key_down`, run `release_all`.
 
 ## 5. Waits
@@ -129,7 +131,7 @@ timeout, take a screenshot to find out why before you try again.
   (the ready line then has `xdisplay=:N`). Apps get `DISPLAY` and still prefer Wayland when they
   can; `launch` with `"x11":true` forces X11. X windows are listed with `"backend":"x11"`,
   `app_id` is the `WM_CLASS` class (`XTerm`), and they are driven like Wayland windows. The
-  clipboard is shared (CLIPBOARD only, not PRIMARY).
+  clipboard and the primary selection are shared with them.
 - A GTK 4 app exits at once (`app_output` shows `Lost connection to Wayland compositor`, the
   session log `dmabuf import failed: mmap failed: EPERM`): it uses GTK's Vulkan renderer,
   which makes buffers the CPU cannot read. `launch` sets `GSK_RENDERER=gl` to prevent this, so

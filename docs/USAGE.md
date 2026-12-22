@@ -465,13 +465,28 @@ autode ctl wait_for_window app_id=XTerm
   `starting`, `ready`, or `failed` (Xwayland exited before it was ready; X clients are then
   refused). If Xwayland dies later, autode listens again and restarts it on the next X client.
 - `--debug` shows Xwayland's own output.
-- **Clipboard.** The X `CLIPBOARD` selection and the Wayland clipboard are one clipboard.
+- **Clipboard.** The X `CLIPBOARD` selection and the Wayland clipboard are one clipboard, and
+  X `PRIMARY` and the Wayland primary selection are one
+  [primary selection](#clipboard-and-primary-selection).
   Text copied in an X app can be pasted in a Wayland app and read with `clipboard_get`, and
   `clipboard_set` or a copy in a Wayland app can be pasted in an X app. Text is exchanged as
   UTF-8 (`UTF8_STRING`, `TEXT`; `STRING` is converted to and from Latin-1). Other types whose
   names are mime types (`text/html`, `image/png`, ...) pass through unchanged. Large
-  transfers (INCR) work in both directions. The `PRIMARY` selection (select and middle-click)
-  is not shared.
+  transfers (INCR) work in both directions.
+
+## Clipboard and primary selection
+
+```sh
+autode ctl clipboard_set text="some text"       # then: key combo=ctrl+v
+autode ctl clipboard_get                        # what an app copied
+autode ctl clipboard_get primary=true           # what is selected in an app, without a copy
+autode ctl clipboard_set text="some text" primary=true
+autode ctl mouse_click x=300 y=200 button=middle   # paste the primary selection
+```
+
+The primary selection is the second clipboard of Linux desktops: selecting text sets it, and a
+middle click pastes it. It never changes the clipboard. Some apps do not paste it, or set it only
+for some ways to select text: see [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Drag and drop
 

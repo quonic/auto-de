@@ -47,4 +47,8 @@ all_interfaces := []^Interface{
 	&xwayland_surface_v1_interface,
 	&zxdg_output_manager_v1_interface,
 	&zxdg_output_v1_interface,
+	&zwp_primary_selection_device_manager_v1_interface,
+	&zwp_primary_selection_device_v1_interface,
+	&zwp_primary_selection_offer_v1_interface,
+	&zwp_primary_selection_source_v1_interface,
 }

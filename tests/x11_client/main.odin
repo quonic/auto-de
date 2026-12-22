@@ -6,6 +6,7 @@
 //              [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]
 //              [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]
 //              [--checker] [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
+//              [--primary]
 //              [--randr]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
@@ -37,6 +38,7 @@
 //   --get-clipboard:     convert CLIPBOARD to UTF8_STRING once and print
 //                        "clipboard: <text>" (newline as \n, backslash as \\), or
 //                        "clipboard: <none>" without an owner
+//   --primary:           the clipboard options use PRIMARY instead of CLIPBOARD
 //
 // The first line is "screen W H", the size of the X root window. The second is
 // "xft_dpi N" (the Xft.dpi line of RESOURCE_MANAGER on the root) or "xft_dpi none".
@@ -134,6 +136,7 @@ App :: struct {
 	// Clipboard
 	set_clipboard:  bool,
 	get_clipboard:  bool,
+	primary:        bool, // --primary
 	clip_utf8:      []u8,
 	clip_latin1:    []u8,
 	owner_time:     x11.Timestamp,
@@ -576,7 +579,7 @@ on_event :: proc(conn: ^x11.Connection, ev: ^x11.Event) {
 	case x11.Selection_Request_Event:
 		handle_selection_request(e)
 	case x11.Selection_Clear_Event:
-		if e.selection == atom(.CLIPBOARD) {
+		if e.selection == clip_atom() {
 			app.owning = false
 			emit("clipboard_lost")
 		}
@@ -606,6 +609,11 @@ handle_client_message :: proc(e: x11.Client_Message_Event) {
 // ---------------------------------------------------------------------------
 // Clipboard
 // ---------------------------------------------------------------------------
+
+// The selection the clipboard options work on.
+clip_atom :: proc() -> x11.Atom {
+	return app.primary ? x11.ATOM_PRIMARY : atom(.CLIPBOARD)
+}
 
 // The largest property chunk that fits in one ChangeProperty request.
 chunk_size :: proc() -> int {
@@ -658,11 +666,11 @@ has_transfer_to :: proc(w: x11.Window) -> bool {
 start_clipboard :: proc(time: x11.Timestamp) {
 	if app.set_clipboard {
 		app.owner_time = time
-		x11.set_selection_owner(app.conn, app.win, atom(.CLIPBOARD), time)
-		x11.get_selection_owner(app.conn, atom(.CLIPBOARD), on_owner_set)
+		x11.set_selection_owner(app.conn, app.win, clip_atom(), time)
+		x11.get_selection_owner(app.conn, clip_atom(), on_owner_set)
 	} else if app.get_clipboard {
 		app.owner_time = time
-		x11.get_selection_owner(app.conn, atom(.CLIPBOARD), on_owner_get)
+		x11.get_selection_owner(app.conn, clip_atom(), on_owner_get)
 	}
 }
 
@@ -682,11 +690,11 @@ on_owner_get :: proc(conn: ^x11.Connection, owner: x11.Window, err: ^x11.Error, 
 		return
 	}
 	app.clip_state = .Converting
-	x11.convert_selection(conn, app.win, atom(.CLIPBOARD), atom(.UTF8_STRING), atom(._AUTODE_CLIP), app.owner_time)
+	x11.convert_selection(conn, app.win, clip_atom(), atom(.UTF8_STRING), atom(._AUTODE_CLIP), app.owner_time)
 }
 
 handle_selection_notify :: proc(e: x11.Selection_Notify_Event) {
-	if e.requestor != app.win || e.selection != atom(.CLIPBOARD) || app.clip_state != .Converting {
+	if e.requestor != app.win || e.selection != clip_atom() || app.clip_state != .Converting {
 		return
 	}
 	if e.property == x11.NONE {
@@ -763,7 +771,7 @@ handle_selection_request :: proc(e: x11.Selection_Request_Event) {
 	// Obsolete requestors pass property None: use the target as the property.
 	property := e.property != x11.NONE ? e.property : e.target
 	ok := false
-	if app.owning && e.selection == atom(.CLIPBOARD) && e.owner == app.win {
+	if app.owning && e.selection == clip_atom() && e.owner == app.win {
 		switch e.target {
 		case atom(.TARGETS):
 			targets := [5]u32{atom(.TARGETS), atom(.TIMESTAMP), atom(.UTF8_STRING), x11.ATOM_STRING, atom(.TEXT)}
@@ -825,7 +833,7 @@ usage :: proc() -> ! {
 	fmt.eprintln("usage: x11_client [--display :N] [--title TEXT] [--class INSTANCE,CLASS] [--size WxH]")
 	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]")
 	fmt.eprintln("                  [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]] [--checker]")
-	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]")
+	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard] [--primary]")
 	os.exit(2)
 }
 
@@ -930,6 +938,8 @@ main :: proc() {
 			app.clip_latin1 = transmute([]u8)latin1(string(data), context.allocator)
 		case arg == "--get-clipboard":
 			app.get_clipboard = true
+		case arg == "--primary":
+			app.primary = true
 		case:
 			ok = false
 		}

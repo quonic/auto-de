@@ -3,7 +3,7 @@
 // receives to stdout, one per line, so tests can assert on them.
 //
 //   test_client [--size WxH] [--title TEXT] [--blink MS] [--animate] [--subsurface] [--csd]
-//               [--paste read|print|stall] [--copy TEXT] [--scale N] [--fractional]
+//               [--paste read|print|stall] [--copy TEXT] [--primary] [--scale N] [--fractional]
 //               [--auto-scale]
 //   --scale N:     buffer scale N: the buffer is N times the window size, the pattern is
 //                  the same in logical pixels plus a 1-physical-pixel checkerboard in the
@@ -24,6 +24,8 @@
 //   --paste stall: receive each text selection but never read the pipe ("paste_stall")
 //   --copy TEXT:   own the selection with TEXT (a wl_data_source with text mime types);
 //                  prints "copy_set", "copy_send <mime>" per transfer, "copy_cancelled"
+//   --primary:     --paste and --copy use the primary selection; --paste also prints
+//                  "paste_none" when it is empty
 //   --drag TEXT:   a left press starts a drag of TEXT (text mime types, actions copy and
 //                  move) with a 16x16 magenta icon offset by (-8,-8); prints "drag_start",
 //                  then the source events: "drag_target <mime|null>", "drag_action N",
@@ -98,7 +100,9 @@ App :: struct {
 	paste:      string, // "", "read", "print" or "stall"
 	copy_text:  string, // --copy
 	has_copy:   bool,
+	primary:    bool, // --primary
 	ddm:        ^wl.Object,
+	psm:        ^wl.Object, // zwp_primary_selection_device_manager_v1
 	stalled:    [dynamic]linux.Fd, // read ends kept open and never read
 	scale:      int, // --scale: buffer scale (1 = none set)
 	fractional: bool, // --fractional
@@ -163,6 +167,8 @@ registry_events := wl.Wl_Registry_Events {
 			app.deco_mgr = wl.wl_registry_bind(obj, name, &wl.zxdg_decoration_manager_v1_interface, 1)
 		case "wl_data_device_manager":
 			app.ddm = wl.wl_registry_bind(obj, name, &wl.wl_data_device_manager_interface, min(version, 3))
+		case "zwp_primary_selection_device_manager_v1":
+			app.psm = wl.wl_registry_bind(obj, name, &wl.zwp_primary_selection_device_manager_v1_interface, 1)
 		case "wl_seat":
 			app.seat = wl.wl_registry_bind(obj, name, &wl.wl_seat_interface, min(version, 7))
 			app.seat.handlers = &seat_events
@@ -678,6 +684,58 @@ frame_events := wl.Wl_Callback_Events {
 	},
 }
 
+primary_device_events := wl.Zwp_Primary_Selection_Device_V1_Events {
+	data_offer = proc(obj: ^wl.Object, id: ^wl.Object) {},
+	selection = proc(obj: ^wl.Object, offer: ^wl.Object) {
+		receive_selection(offer)
+	},
+}
+
+// --paste: read a new selection offer (nil: the selection is empty).
+receive_selection :: proc(offer: ^wl.Object) {
+	if app.paste == "" {
+		return
+	}
+	if offer == nil {
+		if app.primary {
+			emit("paste_none")
+		}
+		return
+	}
+	fds: [2]linux.Fd
+	if linux.pipe2(&fds, {.CLOEXEC}) != .NONE {
+		emit("error pipe")
+		return
+	}
+	if app.primary {
+		wl.zwp_primary_selection_offer_v1_receive(offer, "text/plain;charset=utf-8", fds[1])
+	} else {
+		wl.wl_data_offer_receive(offer, "text/plain;charset=utf-8", fds[1])
+	}
+	wl.connection_flush(app.conn)
+	linux.close(fds[1])
+	if app.paste == "stall" {
+		append(&app.stalled, fds[0])
+		emit("paste_stall")
+		return
+	}
+	// Blocking read is fine here: the compositor writes asynchronously.
+	data: [dynamic]u8
+	defer delete(data)
+	buf: [16384]u8
+	for {
+		n, err := linux.read(fds[0], buf[:])
+		if err == .EINTR { continue }
+		if err != .NONE || n <= 0 { break }
+		append(&data, ..buf[:n])
+	}
+	linux.close(fds[0])
+	emit("paste %d", len(data))
+	if app.paste == "print" {
+		emit("paste_text %s", escape_text(data[:]))
+	}
+}
+
 data_device_events := wl.Wl_Data_Device_Events {
 	data_offer = proc(obj: ^wl.Object, id: ^wl.Object) {
 		id.handlers = &data_offer_events
@@ -686,36 +744,8 @@ data_device_events := wl.Wl_Data_Device_Events {
 		app.offer_src_actions = 0
 	},
 	selection = proc(obj: ^wl.Object, offer: ^wl.Object) {
-		if offer == nil || app.paste == "" {
-			return
-		}
-		fds: [2]linux.Fd
-		if linux.pipe2(&fds, {.CLOEXEC}) != .NONE {
-			emit("error pipe")
-			return
-		}
-		wl.wl_data_offer_receive(offer, "text/plain;charset=utf-8", fds[1])
-		wl.connection_flush(app.conn)
-		linux.close(fds[1])
-		if app.paste == "stall" {
-			append(&app.stalled, fds[0])
-			emit("paste_stall")
-			return
-		}
-		// Blocking read is fine here: the compositor writes asynchronously.
-		data: [dynamic]u8
-		defer delete(data)
-		buf: [16384]u8
-		for {
-			n, err := linux.read(fds[0], buf[:])
-			if err == .EINTR { continue }
-			if err != .NONE || n <= 0 { break }
-			append(&data, ..buf[:n])
-		}
-		linux.close(fds[0])
-		emit("paste %d", len(data))
-		if app.paste == "print" {
-			emit("paste_text %s", escape_text(data[:]))
+		if !app.primary {
+			receive_selection(offer)
 		}
 	},
 	enter = proc(obj: ^wl.Object, serial: u32, surface: ^wl.Object, x, y: wl.Fixed, id: ^wl.Object) {
@@ -870,23 +900,36 @@ drag_source_events := wl.Wl_Data_Source_Events {
 	},
 }
 
+COPY_MIMES := []string{"text/plain;charset=utf-8", "text/plain", "UTF8_STRING"}
+
 data_source_events := wl.Wl_Data_Source_Events {
-	send = proc(obj: ^wl.Object, mime_type: string, fd: linux.Fd) {
-		// Blocking write is fine: the compositor reads asynchronously.
-		rest := transmute([]u8)app.copy_text
-		for len(rest) > 0 {
-			n, err := linux.write(fd, rest)
-			if err == .EINTR { continue }
-			if err != .NONE || n <= 0 { break }
-			rest = rest[n:]
-		}
-		linux.close(fd)
-		emit("copy_send %s", mime_type)
-	},
+	send = send_copy_text,
 	cancelled = proc(obj: ^wl.Object) {
 		emit("copy_cancelled")
 		wl.wl_data_source_destroy(obj)
 	},
+}
+
+primary_source_events := wl.Zwp_Primary_Selection_Source_V1_Events {
+	send = send_copy_text,
+	cancelled = proc(obj: ^wl.Object) {
+		emit("copy_cancelled")
+		wl.zwp_primary_selection_source_v1_destroy(obj)
+	},
+}
+
+// send of a --copy source: write the text.
+send_copy_text :: proc(obj: ^wl.Object, mime_type: string, fd: linux.Fd) {
+	// Blocking write is fine: the compositor reads asynchronously.
+	rest := transmute([]u8)app.copy_text
+	for len(rest) > 0 {
+		n, err := linux.write(fd, rest)
+		if err == .EINTR { continue }
+		if err != .NONE || n <= 0 { break }
+		rest = rest[n:]
+	}
+	linux.close(fd)
+	emit("copy_send %s", mime_type)
 }
 
 data_offer_events := wl.Wl_Data_Offer_Events {
@@ -940,6 +983,8 @@ main :: proc() {
 			i += 1
 			app.copy_text = args[i]
 			app.has_copy = true
+		case args[i] == "--primary":
+			app.primary = true
 		case args[i] == "--drag" && i + 1 < len(args):
 			i += 1
 			app.drag_text = args[i]
@@ -984,14 +1029,31 @@ main :: proc() {
 		os.exit(1)
 	}
 
+	if app.primary && (app.paste != "" || app.has_copy) {
+		if app.psm == nil || app.seat == nil {
+			fmt.eprintln("test_client: --primary needs zwp_primary_selection_device_manager_v1 and wl_seat")
+			os.exit(1)
+		}
+		pd := wl.zwp_primary_selection_device_manager_v1_get_device(app.psm, app.seat)
+		pd.handlers = &primary_device_events
+		if app.has_copy {
+			src := wl.zwp_primary_selection_device_manager_v1_create_source(app.psm)
+			src.handlers = &primary_source_events
+			for m in COPY_MIMES {
+				wl.zwp_primary_selection_source_v1_offer(src, m)
+			}
+			wl.zwp_primary_selection_device_v1_set_selection(pd, src, 0)
+			emit("copy_set")
+		}
+	}
 	if (app.paste != "" || app.has_copy || app.has_drag || app.drop_mode != "") && app.ddm != nil && app.seat != nil {
 		dd := wl.wl_data_device_manager_get_data_device(app.ddm, app.seat)
 		dd.handlers = &data_device_events
 		app.dd = dd
-		if app.has_copy {
+		if app.has_copy && !app.primary {
 			src := wl.wl_data_device_manager_create_data_source(app.ddm)
 			src.handlers = &data_source_events
-			for m in ([]string{"text/plain;charset=utf-8", "text/plain", "UTF8_STRING"}) {
+			for m in COPY_MIMES {
 				wl.wl_data_source_offer(src, m)
 			}
 			// No input serial: autode does not check it.
