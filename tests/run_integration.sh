@@ -352,6 +352,10 @@ ctl wait_for_window title=Blink >/dev/null || fail "blink window"
 # Default first: its wait window must contain (and ignore) at least one blink.
 ctl wait_for_idle quiet_ms=400 timeout_ms=3000 | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if r['blinks_ignored'] >= 1 else 1)" \
 	|| fail "idle with a blinking caret"
+# The client commits on every frame callback, so damage is nearly always pending.
+for _ in 1 2 3 4 5; do
+	ctl wait_for_idle quiet_ms=400 timeout_ms=300 >/dev/null || fail "idle must not wait for a moment without damage"
+done
 ctl wait_for_idle quiet_ms=400 strict=true timeout_ms=1000 >/dev/null 2>&1 && fail "strict idle should see the blinking caret"
 ctl launch "{\"command\":[\"$CLIENT\",\"--animate\",\"--title\",\"Anim\",\"--size\",\"120x80\"]}" >/dev/null
 ctl wait_for_window title=Anim >/dev/null || fail "anim window"

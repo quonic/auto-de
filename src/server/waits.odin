@@ -46,6 +46,7 @@ Waiter :: struct {
 	quiet_ns:    i64,
 	strict:      bool, // idle: any commit counts, even identical frames and caret blinks
 	blinks_at_start: u64,
+	frames_at_start: u64,
 	// change / stable
 	region:      render.Rect,
 	window_id:   u32,
@@ -171,6 +172,7 @@ method_wait_simple :: proc(req: ^Request) {
 	w.quiet_ns = i64(quiet) * 1_000_000
 	w.strict, _ = param_bool(req, "strict")
 	w.blinks_at_start = srv.blinks_ignored
+	w.frames_at_start = srv.frame_count
 	w.region = desktop_rect() // logical, converted when hashed
 	if kind == .Change || kind == .Stable {
 		oa, has_output, ok_output := output_area_param(req)
@@ -278,7 +280,10 @@ waiter_check :: proc(w: ^Waiter, now: i64) -> (string, bool) {
 	case .Idle:
 		last := w.strict ? srv.last_commit_ns : srv.last_activity_ns
 		quiet := now - last
-		if quiet >= w.quiet_ns && !outputs_damaged() && len(jobs) == 0 {
+		// Damage from before the request must reach a frame first. Later damage does not
+		// count: an app that commits on every frame callback always has some.
+		rendered := !outputs_damaged() || srv.frame_count != w.frames_at_start
+		if quiet >= w.quiet_ns && rendered && len(jobs) == 0 {
 			return fmt.tprintf(`{{"idle_ms":%d,"blinks_ignored":%d}}`, quiet / 1_000_000, srv.blinks_ignored - w.blinks_at_start), true
 		}
 	case .Change:
