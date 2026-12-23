@@ -146,10 +146,10 @@ Read [AGENTS.md](AGENTS.md) first. It applies to human contributors too. In shor
 ./build.sh && ./build.sh test    # unit tests, golden-screenshot integration tests, MCP smoke test
 ```
 
-Hard rules: no C libraries, deterministic rendering, one thread. If you change the look of the
-desktop, regenerate the goldens with `UPDATE_GOLDEN=1 tests/run_integration.sh` and check every
-changed image. To refresh the README images, run `tools/readme_images.sh` (needs gtk3-demo,
-kitty, jq, ffmpeg and Python with Pillow).
+Hard rules: no C libraries except through Odin's `vendor:` packages, deterministic rendering, one
+thread. If you change the look of the desktop, regenerate the goldens with
+`UPDATE_GOLDEN=1 tests/run_integration.sh` and check every changed image. To refresh the README
+images, run `tools/readme_images.sh` (needs gtk3-demo, kitty, jq, ffmpeg and Python with Pillow).
 
 ## License
 

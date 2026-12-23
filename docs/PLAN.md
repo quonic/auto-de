@@ -16,7 +16,7 @@ It is not a daily-driver DE. It only has the features automated testing needs. T
 Repo today: only `README.md`.
 
 ### Decisions (confirmed with the user)
-- **Language: Odin** (`dev-2026-11` installed at `~/Odin`). Odin core already provides `core:image/png` (writer), `core:compress/deflate`, `core:encoding/json|xml|ini|base64`, and `core:sys/linux` (socket, sendmsg/recvmsg + SCM_RIGHTS, epoll, timerfd, signalfd, mmap, memfd). **Target: zero linked C libraries** beyond what the Odin runtime itself needs.
+- **Language: Odin** (`dev-2026-11` installed at `~/Odin`). Odin core already provides `core:image/png` (writer), `core:compress/deflate`, `core:encoding/json|xml|ini|base64`, and `core:sys/linux` (socket, sendmsg/recvmsg + SCM_RIGHTS, epoll, timerfd, signalfd, mmap, memfd). **Target: zero linked C libraries** beyond what the Odin runtime itself needs. Relaxed on 2026-12-23: packages from Odin's `vendor:` collection are allowed; other C libraries are not.
 - **Wayland protocol: pure Odin.** We write our own wire layer plus a code generator from protocol XML. No libwayland.
 - **Backends in v1: headless** (CI) **+ nested** (runs as a window inside the user's desktop for live watching). No DRM/KMS.
 - **Video:** pipe raw frames to `ffmpeg` (runtime-optional, never linked). Without ffmpeg, write a `.y4m` file or a PNG sequence.
