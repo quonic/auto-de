@@ -1043,11 +1043,11 @@ n, kind = sys.argv[1], sys.argv[2]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(5)
 s.connect(f"/tmp/.X11-unix/X{n}" if kind == "fs" else f"\0/tmp/.X11-unix/X{n}")
-s.sendall(b"l\0" + struct.pack("<HHHH", 11, 0, 0, 0) + b"\0\0")
 try:
+    s.sendall(b"l\0" + struct.pack("<HHHH", 11, 0, 0, 0) + b"\0\0")
     h = s.recv(8)
     print(h[0] if h else "EOF")
-except ConnectionResetError:  # closed with our request unread: refused
+except (BrokenPipeError, ConnectionResetError):  # refused: closed before our request, or with it unread
     print("EOF")
 except socket.timeout:
     print("TIMEOUT")
