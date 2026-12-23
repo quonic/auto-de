@@ -18,9 +18,13 @@ automated GUI testing. It is one binary with three subcommands:
 
 ## Hard constraints (do not break)
 
-- **No C libraries.** Use Odin `core:` and `core:sys/linux` only. Do not add libwayland,
-  pixman, xkbcommon, libinput, GBM, EGL, libpng, or similar. The Wayland wire protocol, the XML
-  scanner, the rendering, the PNG output and the font are all in-tree on purpose.
+- **No C libraries except through Odin's `vendor:` collection.** Use the packages that ship with
+  the Odin compiler: `core:` and `vendor:`. Do not write your own bindings (`foreign import`) or
+  add other C libraries, such as libwayland, pixman, xkbcommon, libinput, GBM or libpng. Many
+  `vendor:` packages link a system library on Linux (`system:...`). If you add one of those,
+  list the library in the build requirements here and in `README.md`. The other constraints
+  below also apply to `vendor:` code. The Wayland wire protocol, the XML scanner, the rendering,
+  the PNG output and the font are all in-tree on purpose.
 - **ffmpeg is optional at runtime.** It is only started as a child process for video recording,
   never linked. `.y4m` recording must keep working without it.
 - **Deterministic output.** Screenshots must be byte-identical between runs: bitmap font,
