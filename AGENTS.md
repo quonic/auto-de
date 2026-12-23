@@ -47,7 +47,8 @@ different zlib header byte, so the golden checks fail although the pixels are eq
 Linux only.
 
 ```sh
-./build.sh          # build/autode, build/test_client and build/x11_client (debug build)
+./build.sh          # build/autode, build/test_client and build/x11_client (optimized build)
+./build.sh debug    # the same, unoptimized with debug info, for a debugger (screenshots are ~20x slower)
 ./build.sh test     # unit tests, integration tests (golden screenshots), MCP smoke test
 ./build.sh gen      # regenerate src/wl/proto_*.odin from protocols/*.xml
 ./build.sh all      # gen + build + test
