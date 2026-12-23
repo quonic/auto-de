@@ -9,7 +9,7 @@ package server
 // window, which owns XdndSelection. The target converts XdndSelection to get the
 // data (xsel_on_selection_request). Its Status is the accept and action of the
 // drag, and its Finished ends the drop. A release while a Status is on the way waits
-// for it (drop_wanted).
+// for it (drop_wanted). A target with XdndProxy gets its messages through that window.
 //
 // Out of an X window (xdnd_in): an X client that takes XdndSelection while a
 // button is down on an X window starts a drag. It keeps the pointer (the button
@@ -30,6 +30,7 @@ XDND_FINISH_MS :: 3000 // for finish from a Wayland target, before the X source 
 Xdnd_Out :: struct {
 	id:          u64, // of this visit; an interning reply for an older one is ignored
 	target:      x11.Window, // 0 = not over an X window that takes drops
+	dest:        x11.Window, // where its messages go: its XdndProxy, else the target
 	version:     u32,
 	source:      ^Data_Source, // nil once it is freed
 	entered:     bool, // Enter sent
@@ -131,6 +132,14 @@ xdnd_send :: proc(to: x11.Window, type: Xwm_Win_Atom, words: [5]u32) {
 	}
 }
 
+// To the X window under our drag. The message names the target, also when a proxy gets it.
+@(private = "file")
+xdnd_out_send :: proc(type: Xwm_Win_Atom, words: [5]u32) {
+	if xsel.active && xwm.conn != nil {
+		x11.send_event(xwm.conn, false, xdnd_out.dest, 0, x11.client_message_from_u32(xdnd_out.target, xwin.atoms[type], words))
+	}
+}
+
 @(private = "file")
 xdnd_action_atom :: proc(action: u32) -> u32 {
 	A := &xwin.atoms
@@ -171,7 +180,44 @@ xdnd_target :: proc(s: ^Surface) -> ^X11_Window {
 		return nil
 	}
 	xw := root.xwl_window
-	return xw.xdnd_version >= 3 ? xw : nil // older versions are extinct
+	_, version := xdnd_dest(xw)
+	return version >= 3 ? xw : nil // older versions are extinct
+}
+
+// The window that gets the XDND messages for xw, and the XDND version it has.
+@(private = "file")
+xdnd_dest :: proc(xw: ^X11_Window) -> (dest: x11.Window, version: int) {
+	if xw.xdnd_proxy_ok {
+		return xw.xdnd_proxy, xw.xdnd_proxy_version
+	}
+	return xw.xid, xw.xdnd_version
+}
+
+// XdndProxy of xw was read. The proxy must name itself as its proxy: otherwise the
+// property is left over from a dead client, and the XID may be another window by now.
+// The callback data packs the proxy and xw.
+xdnd_read_proxy :: proc(conn: ^x11.Connection, xw: ^X11_Window, proxy: x11.Window) {
+	xw.xdnd_proxy = proxy
+	xw.xdnd_proxy_ok = false
+	if proxy == x11.NONE {
+		return
+	}
+	key := u64(proxy) << 32 | u64(xw.xid)
+	x11.get_property(conn, proxy, xwin.atoms[.XdndProxy], proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error, data: rawptr) {
+		proxy := x11.Window(u64(uintptr(data)) >> 32)
+		if err != nil || p.type != x11.ATOM_WINDOW || x11.property_u32(p, 0) != u32(proxy) {
+			return
+		}
+		x11.get_property(conn, proxy, xwin.atoms[.XdndAware], proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error, data: rawptr) {
+			key := u64(uintptr(data))
+			xw := xwm_find(x11.Window(key & 0xffff_ffff))
+			if err != nil || xw == nil || xw.xdnd_proxy != x11.Window(key >> 32) {
+				return // gone, or the property changed since
+			}
+			xw.xdnd_proxy_ok = true
+			xw.xdnd_proxy_version = int(min(x11.property_u32(p, 0), 255))
+		}, data)
+	}, rawptr(uintptr(key)))
 }
 
 xdnd_out_enter :: proc(xw: ^X11_Window, src: ^Data_Source) {
@@ -182,11 +228,13 @@ xdnd_out_enter :: proc(xw: ^X11_Window, src: ^Data_Source) {
 		xdnd_out = {}
 		source_dnd_cancelled(old)
 	}
+	dest, version := xdnd_dest(xw)
 	xsel_last_id += 1
 	xdnd_out = Xdnd_Out {
 		id      = xsel_last_id,
 		target  = xw.xid,
-		version = u32(min(xw.xdnd_version, XDND_VERSION)),
+		dest    = dest,
+		version = u32(min(version, XDND_VERSION)),
 		source  = src,
 	}
 	if !xsel.owners[.Dnd].owned {
@@ -227,7 +275,7 @@ on_xdnd_types :: proc(conn: ^x11.Connection, atoms: []x11.Atom, err: ^x11.Error,
 		words[1] |= 1
 		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, xsel.window, xwin.atoms[.XdndTypeList], x11.ATOM_ATOM, types[:])
 	}
-	xdnd_send(xdnd_out.target, .XdndEnter, words)
+	xdnd_out_send(.XdndEnter, words)
 	xdnd_out.entered = true
 	xdnd_out_position()
 }
@@ -253,7 +301,7 @@ xdnd_out_position :: proc() {
 	}
 	xdnd_out.waiting = true
 	xdnd_out.dirty = false
-	xdnd_send(xdnd_out.target, .XdndPosition, {
+	xdnd_out_send(.XdndPosition, {
 		u32(xsel.window), 0, (u32(int(x)) & 0xffff) << 16 | u32(int(y)) & 0xffff, x11.CURRENT_TIME,
 		xdnd_action_atom(xdnd_out_action(src)),
 	})
@@ -301,7 +349,7 @@ xdnd_out_leave :: proc() {
 		return
 	}
 	if xdnd_out.target != 0 && xdnd_out.entered {
-		xdnd_send(xdnd_out.target, .XdndLeave, {0 = u32(xsel.window)})
+		xdnd_out_send(.XdndLeave, {0 = u32(xsel.window)})
 	}
 	xdnd_out = {}
 }
@@ -309,7 +357,7 @@ xdnd_out_leave :: proc() {
 xdnd_out_drop :: proc() {
 	xdnd_out.drop_wanted = false
 	xdnd_out.dropped = true
-	xdnd_send(xdnd_out.target, .XdndDrop, {0 = u32(xsel.window), 2 = x11.CURRENT_TIME})
+	xdnd_out_send(.XdndDrop, {0 = u32(xsel.window), 2 = x11.CURRENT_TIME})
 }
 
 // The target asked for data after the drop: the type it reads is the one that
@@ -542,7 +590,8 @@ xdnd_client_message :: proc(conn: ^x11.Connection, e: x11.Client_Message_Event) 
 	}
 	A := &xwin.atoms
 	d := x11.client_message_u32(e)
-	from_target := xdnd_out.target != 0 && d[0] == u32(xdnd_out.target)
+	// Some proxies answer with their own window instead of the target.
+	from_target := xdnd_out.target != 0 && (d[0] == u32(xdnd_out.target) || d[0] == u32(xdnd_out.dest))
 	from_source := xdnd_in.source_window != 0 && d[0] == u32(xdnd_in.source_window)
 	switch e.type {
 	case A[.XdndStatus]:

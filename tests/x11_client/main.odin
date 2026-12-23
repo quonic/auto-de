@@ -6,7 +6,7 @@
 //              [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]
 //              [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]]
 //              [--checker] [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard]
-//              [--primary] [--drag TEXT [--short-types]] [--drop accept|reject|silent]
+//              [--primary] [--drag TEXT [--short-types]] [--drop accept|reject|silent [--drop-proxy valid|stale]]
 //              [--randr]
 //   --pos:               requested position (WM_NORMAL_HINTS); the WM may ignore it
 //   --take-focus:        add WM_TAKE_FOCUS to WM_PROTOCOLS (ICCCM "locally active")
@@ -49,6 +49,9 @@
 //                        never answers a position. Prints "xdrop_enter TYPE,...",
 //                        "xdrop_position X Y ACTION", "xdrop_leave", then on a drop
 //                        "xdrop_data TYPE TEXT" (text/uri-list if offered, else UTF8_STRING)
+//   --drop-proxy KIND:   XdndProxy on the window. valid: only the proxy window is XdndAware,
+//                        and it names itself as its proxy. stale: it does not, so sources
+//                        must ignore it and use the window (XdndAware) itself
 //
 // The first line is "screen W H", the size of the X root window. The second is
 // "xft_dpi N" (the Xft.dpi line of RESOURCE_MANAGER on the root) or "xft_dpi none".
@@ -86,6 +89,7 @@ Atom_Id :: enum {
 	_NET_WM_STATE,
 	_NET_WM_STATE_FULLSCREEN,
 	XdndAware,
+	XdndProxy,
 	XdndSelection,
 	XdndTypeList,
 	XdndEnter,
@@ -173,6 +177,7 @@ App :: struct {
 	has_drag:       bool,   // --drag (the text is clip_utf8)
 	short_types:    bool,
 	drop_mode:      string, // --drop
+	drop_proxy:     string, // --drop-proxy
 	xdrag:          Xdrag,
 	drop_source:    x11.Window,
 	drop_types:     [dynamic]x11.Atom,
@@ -398,7 +403,18 @@ create_main_window :: proc() {
 	}
 	if app.drop_mode != "" {
 		version := [1]u32{5}
-		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(.XdndAware), x11.ATOM_ATOM, version[:])
+		aware := app.win
+		if app.drop_proxy != "" {
+			proxy := x11.generate_id(conn)
+			x11.create_window(conn, proxy, app.win, 0, 0, 1, 1, class = x11.WINDOW_CLASS_INPUT_ONLY)
+			id := [1]u32{u32(proxy)}
+			if app.drop_proxy == "valid" {
+				aware = proxy
+				x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, proxy, atom(.XdndProxy), x11.ATOM_WINDOW, id[:])
+			}
+			x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, app.win, atom(.XdndProxy), x11.ATOM_WINDOW, id[:])
+		}
+		x11.change_property_u32s(conn, x11.PROP_MODE_REPLACE, aware, atom(.XdndAware), x11.ATOM_ATOM, version[:])
 	}
 	if app.no_decorations {
 		motif := [5]u32{x11.MOTIF_HINT_DECORATIONS, 0, 0, 0, 0}
@@ -674,7 +690,7 @@ handle_client_message :: proc(e: x11.Client_Message_Event) {
 		emit("client_message WM_PROTOCOLS %s", atom_label(words[0]))
 		return
 	}
-	if handle_xdnd(e.type, words) {
+	if e.window == app.win && handle_xdnd(e.type, words) { // a proxy's messages name the window too
 		return
 	}
 	emit("client_message %s %d %d %d %d %d %d", atom_label(e.type), e.format, words[0], words[1], words[2], words[3], words[4])
@@ -1096,7 +1112,7 @@ usage :: proc() -> ! {
 	fmt.eprintln("                  [--pos X,Y] [--min-size WxH] [--max-size WxH] [--take-focus] [--no-decorations] [--motion]")
 	fmt.eprintln("                  [--drag-move] [--resize-before-map] [--override-redirect X,Y [--popup-menu]] [--checker]")
 	fmt.eprintln("                  [--set-clipboard TEXT | --set-clipboard-file PATH | --get-clipboard] [--primary]")
-	fmt.eprintln("                  [--drag TEXT [--short-types]] [--drop accept|reject|silent]")
+	fmt.eprintln("                  [--drag TEXT [--short-types]] [--drop accept|reject|silent [--drop-proxy valid|stale]]")
 	os.exit(2)
 }
 
@@ -1211,6 +1227,10 @@ main :: proc() {
 		case arg == "--drop" && has_value:
 			i += 1
 			app.drop_mode = args[i]
+		case arg == "--drop-proxy" && has_value:
+			i += 1
+			app.drop_proxy = args[i]
+			ok = app.drop_proxy == "valid" || app.drop_proxy == "stale"
 		case arg == "--primary":
 			app.primary = true
 		case:

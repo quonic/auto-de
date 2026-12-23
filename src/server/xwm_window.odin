@@ -46,6 +46,7 @@ Xwm_Win_Atom :: enum {
 	_NET_WM_WINDOW_TYPE_DND,
 	// Drag-and-drop (xwm_dnd.odin)
 	XdndAware,
+	XdndProxy,
 	XdndSelection,
 	XdndTypeList,
 	XdndEnter,
@@ -91,6 +92,9 @@ X11_Window :: struct {
 	transient_for:     x11.Window,
 	window_type:       x11.Atom, // first _NET_WM_WINDOW_TYPE entry
 	xdnd_version:      int,      // XdndAware, 0 = takes no drops
+	xdnd_proxy:        x11.Window, // XdndProxy, 0 = none; counts once xdnd_proxy_ok
+	xdnd_proxy_ok:     bool,     // the proxy window names itself as its proxy
+	xdnd_proxy_version: int,     // XdndAware of the proxy
 	hint_min:          [2]int,   // WM_NORMAL_HINTS sizes (X units, with the margin), 0 = none
 	hint_max:          [2]int,
 }
@@ -104,14 +108,14 @@ Xwm_Windows :: struct {
 xwin: Xwm_Windows
 
 // Properties read when a window is managed (and again on PropertyNotify).
-xwm_watched_props :: proc() -> [13]x11.Atom {
+xwm_watched_props :: proc() -> [14]x11.Atom {
 	A := &xwm.atoms
 	return {
 		x11.ATOM_WM_NAME, A[._NET_WM_NAME], x11.ATOM_WM_CLASS, A[._NET_WM_PID], A[.WM_PROTOCOLS],
 		x11.ATOM_WM_HINTS, x11.ATOM_WM_NORMAL_HINTS, A[._MOTIF_WM_HINTS], x11.ATOM_WM_TRANSIENT_FOR,
 		// Before _NET_WM_STATE: an initial maximize needs the content size.
 		A[._NET_WM_WINDOW_TYPE], xwin.atoms[._GTK_FRAME_EXTENTS], A[._NET_WM_STATE],
-		xwin.atoms[.XdndAware],
+		xwin.atoms[.XdndAware], xwin.atoms[.XdndProxy],
 	}
 }
 
@@ -682,6 +686,8 @@ xwm_on_property :: proc(conn: ^x11.Connection, p: x11.Property, err: ^x11.Error,
 	switch prop {
 	case xwin.atoms[.XdndAware]:
 		xw.xdnd_version = int(min(x11.property_u32(p, 0), 255))
+	case xwin.atoms[.XdndProxy]:
+		xdnd_read_proxy(conn, xw, p.type == x11.ATOM_WINDOW ? x11.property_u32(p, 0) : x11.NONE)
 	case x11.ATOM_WM_NAME:
 		delete(xw.wm_name)
 		xw.wm_name = x11.property_text(p, A[.UTF8_STRING])
