@@ -2,6 +2,7 @@
 # Auto DE build script.
 #   ./build.sh gen     regenerate protocol bindings (src/wl/proto_*.odin)
 #   ./build.sh build   build build/autode, build/test_client and build/x11_client (default)
+#   ./build.sh debug   the same without optimization and with debug info, for a debugger
 #   ./build.sh test    run unit tests
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -29,13 +30,15 @@ gen() {
 	./build/scanner src/wl "${PROTOCOLS[@]}"
 }
 
+# Arguments: the optimization and debug flags. Unoptimized pixel loops make a 1080p
+# screenshot about 20 times slower, so the default build is optimized.
 build() {
 	mkdir -p build
 	"$ODIN" check src/wl -no-entry-point "${FLAGS[@]}"
 	"$ODIN" check src/x11 -no-entry-point "${FLAGS[@]}"
-	"$ODIN" build src -out:build/autode "${FLAGS[@]}" -debug
-	"$ODIN" build tests/test_client -out:build/test_client "${FLAGS[@]}" -debug
-	"$ODIN" build tests/x11_client -out:build/x11_client "${FLAGS[@]}" -debug
+	"$ODIN" build src -out:build/autode "${FLAGS[@]}" "$@"
+	"$ODIN" build tests/test_client -out:build/test_client "${FLAGS[@]}" "$@"
+	"$ODIN" build tests/x11_client -out:build/x11_client "${FLAGS[@]}" "$@"
 }
 
 test() {
@@ -49,8 +52,9 @@ test() {
 
 case "${1:-build}" in
 	gen) gen ;;
-	build) build ;;
+	build) build -o:speed ;;
+	debug) build -debug ;;
 	test) test ;;
-	all) gen; build; test ;;
-	*) echo "usage: $0 [gen|build|test|all]" >&2; exit 2 ;;
+	all) gen; build -o:speed; test ;;
+	*) echo "usage: $0 [gen|build|debug|test|all]" >&2; exit 2 ;;
 esac
