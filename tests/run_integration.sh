@@ -1506,6 +1506,15 @@ PY
 	ctl mouse_drag x1=50 y1=260 x2=350 y2=260 >/dev/null
 	last_drop_is wayland "$DND_WIN" '' none cancelled
 	wait_output "$XNO" xdrop_leave || fail "silent X target got no leave"
+	# XdndProxy: the messages go to the proxy window, unless it does not name itself.
+	for kind in valid stale; do
+		ctl close window_id="$DND_WIN" >/dev/null
+		dnd_win "XProxy $kind" 300 200 "$X11CLIENT" --drop accept --drop-proxy $kind
+		ctl wait_for_idle quiet_ms=200 >/dev/null
+		ctl drop x=350 y=260 text="by $kind proxy" | grep '"dropped":true' | grep -q '"finished":true' || fail "drop onto an X window with a $kind XdndProxy"
+		wait_output "$DND_PID" "xdrop_data UTF8_STRING by $kind proxy" || fail "X target with a $kind XdndProxy did not get the data"
+	done
+	ctl close window_id="$DND_WIN" >/dev/null
 	ctl close window_id="$XSRC_W" >/dev/null
 	dnd_win XShort 10 10 "$X11CLIENT" --drag 'three types' --short-types
 	ctl mouse_drag x1=50 y1=60 x2=350 y2=70 >/dev/null

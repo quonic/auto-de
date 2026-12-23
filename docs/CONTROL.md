@@ -234,8 +234,8 @@ pointer stays at the point afterwards. `dropped` is false when the app did not a
 `timeout_ms`. `finished` is false when it took the drop but did not call `finish` within
 `timeout_ms`: some apps never do when they handle a drop themselves (KWrite opens a dropped
 file but does not finish), so check the app's state too. Errors: `no window at X,Y`, a window
-whose client has no `wl_data_device`, an X11 window without `XdndAware`, `a drag is already in
-progress`.
+whose client has no `wl_data_device`, an X11 window without `XdndAware` (on it or on its
+`XdndProxy`), `a drag is already in progress`.
 
 **X11 windows** (`--xwayland`) take part through XDND version 5: drags from Wayland apps and
 `drop` reach them, and their drags reach Wayland windows. Differences:
